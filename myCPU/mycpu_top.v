@@ -131,6 +131,7 @@ always @(posedge clk) begin
     end
 end
 
+assign inst_sram_en    = 1'b1;
 assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = pc;
 assign inst_sram_wdata = 32'b0;
@@ -305,7 +306,7 @@ reg ex_mem_mem_we;
 reg [31:0] ex_mem_rkd_value;
 reg ex_mem_res_from_mem;
 reg ex_mem_gr_we;
-reg [31:0] ex_mem_dest;
+reg [4:0] ex_mem_dest;
 always @(posedge clk)begin
     ex_mem_alu_result <= alu_result;
     ex_mem_mem_we <= id_ex_mem_we;
@@ -314,6 +315,8 @@ always @(posedge clk)begin
     ex_mem_gr_we <= id_ex_gr_we;
     ex_mem_dest <= id_ex_dest;
 end
+
+assign data_sram_en    = 1'b1;
 assign data_sram_we    = {4{ex_mem_mem_we && valid}};
 assign data_sram_addr  = ex_mem_alu_result;
 assign data_sram_wdata = ex_mem_rkd_value;
@@ -322,7 +325,7 @@ assign mem_result   = data_sram_rdata;
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_alu_result;
 
 reg [31:0] mem_wb_final_result;
-reg [31:0] mem_wb_dest;
+reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
 always @(posedge clk)begin
     mem_wb_gr_we <= ex_mem_gr_we;
@@ -340,7 +343,7 @@ assign rf_wdata = mem_wb_final_result;
  */
 assign debug_wb_pc       = pc;
 assign debug_wb_rf_we    = {4{rf_we}};
-assign debug_wb_rf_wnum  = dest;
-assign debug_wb_rf_wdata = final_result;
+assign debug_wb_rf_wnum  = mem_wb_dest;
+assign debug_wb_rf_wdata = mem_wb_final_result;
 
 endmodule
