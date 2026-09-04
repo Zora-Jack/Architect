@@ -2,12 +2,14 @@ module mycpu_top(
     input  wire        clk,
     input  wire        resetn,
     // inst sram interface
-    output wire        inst_sram_we,
+    output wire [3:0]  inst_sram_we,
+    output wire        inst_sram_en,
     output wire [31:0] inst_sram_addr,
     output wire [31:0] inst_sram_wdata,
     input  wire [31:0] inst_sram_rdata,
     // data sram interface
-    output wire        data_sram_we,
+    output wire [3:0]  data_sram_we,
+    output wire        data_sram_en,
     output wire [31:0] data_sram_addr,
     output wire [31:0] data_sram_wdata,
     input  wire [31:0] data_sram_rdata,
@@ -129,24 +131,35 @@ always @(posedge clk) begin
     end
 end
 
-assign inst_sram_we    = 1'b0;
+assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst            = inst_sram_rdata;
 
-assign op_31_26  = inst[31:26];
-assign op_25_22  = inst[25:22];
-assign op_21_20  = inst[21:20];
-assign op_19_15  = inst[19:15];
 
-assign rd   = inst[ 4: 0];
-assign rj   = inst[ 9: 5];
-assign rk   = inst[14:10];
+reg [31:0] Inst;
+reg [31:0] pc_reg;
 
-assign i12  = inst[21:10];
-assign i20  = inst[24: 5];
-assign i16  = inst[25:10];
-assign i26  = {inst[ 9: 0], inst[25:10]};
+
+always @(posedge clk)begin
+    Inst <= inst;
+    pc_reg <= pc;
+end
+
+
+assign op_31_26  = Inst[31:26];
+assign op_25_22  = Inst[25:22];
+assign op_21_20  = Inst[21:20];
+assign op_19_15  = Inst[19:15];
+
+assign rd   = Inst[ 4: 0];
+assign rj   = Inst[ 9: 5];
+assign rk   = Inst[14:10];
+
+assign i12  = Inst[21:10];
+assign i20  = Inst[24: 5];
+assign i16  = Inst[25:10];
+assign i26  = {Inst[ 9: 0], Inst[25:10]};
 
 decoder_6_64 u_dec0(.in(op_31_26 ), .out(op_31_26_d ));
 decoder_4_16 u_dec1(.in(op_25_22 ), .out(op_25_22_d ));
@@ -172,7 +185,7 @@ assign inst_b      = op_31_26_d[6'h14];
 assign inst_bl     = op_31_26_d[6'h15];
 assign inst_beq    = op_31_26_d[6'h16];
 assign inst_bne    = op_31_26_d[6'h17];
-assign inst_lu12i_w= op_31_26_d[6'h05] & ~inst[25];
+assign inst_lu12i_w= op_31_26_d[6'h05] & ~Inst[25];
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld_w | inst_st_w
                     | inst_jirl | inst_bl;
@@ -256,26 +269,70 @@ assign br_target = (inst_beq || inst_bne || inst_bl || inst_b) ? (pc + br_offs) 
 assign alu_src1 = src1_is_pc  ? pc[31:0] : rj_value;
 assign alu_src2 = src2_is_imm ? imm : rkd_value;
 
+reg [11:0] id_ex_alu_op;
+reg [31:0] id_ex_alu_src1;
+reg [31:0] id_ex_alu_src2;
+reg id_ex_mem_we;
+reg [31:0] id_ex_rkd_value;
+reg id_ex_res_from_mem;
+reg id_ex_gr_we;
+reg [4:0] id_ex_dest;
+
+
+always @(posedge clk) begin
+    id_ex_alu_op <= alu_op;
+    id_ex_alu_src1 <= alu_src1;
+    id_ex_alu_src2 <= alu_src2;
+    id_ex_mem_we <= mem_we;
+    id_ex_rkd_value <= rkd_value;
+    id_ex_res_from_mem <= res_from_mem;
+    id_ex_gr_we <= gr_we;
+    id_ex_dest <= dest;
+end
+
+
 /* answer
  * bug：alu_src1连接错误
  */
 alu u_alu(
-    .alu_op     (alu_op    ),
-    .alu_src1   (alu_src1  ),
-    .alu_src2   (alu_src2  ),
+    .alu_op     (id_ex_alu_op    ),
+    .alu_src1   (id_ex_alu_src1  ),
+    .alu_src2   (id_ex_alu_src2  ),
     .alu_result (alu_result)
     );
-
-assign data_sram_we    = mem_we && valid;
-assign data_sram_addr  = alu_result;
-assign data_sram_wdata = rkd_value;
+reg [31:0] ex_mem_alu_result;
+reg ex_mem_mem_we;
+reg [31:0] ex_mem_rkd_value;
+reg ex_mem_res_from_mem;
+reg ex_mem_gr_we;
+reg [31:0] ex_mem_dest;
+always @(posedge clk)begin
+    ex_mem_alu_result <= alu_result;
+    ex_mem_mem_we <= id_ex_mem_we;
+    ex_mem_rkd_value <= id_ex_rkd_value;
+    ex_mem_res_from_mem <= id_ex_res_from_mem;
+    ex_mem_gr_we <= id_ex_gr_we;
+    ex_mem_dest <= id_ex_dest;
+end
+assign data_sram_we    = {4{ex_mem_mem_we && valid}};
+assign data_sram_addr  = ex_mem_alu_result;
+assign data_sram_wdata = ex_mem_rkd_value;
 
 assign mem_result   = data_sram_rdata;
-assign final_result = res_from_mem ? mem_result : alu_result;
+assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_alu_result;
 
-assign rf_we    = gr_we && valid;
-assign rf_waddr = dest;
-assign rf_wdata = final_result;
+reg [31:0] mem_wb_final_result;
+reg [31:0] mem_wb_dest;
+reg mem_wb_gr_we;
+always @(posedge clk)begin
+    mem_wb_gr_we <= ex_mem_gr_we;
+    mem_wb_final_result <= final_result;
+    mem_wb_dest <= ex_mem_dest;
+end
+
+assign rf_we    = mem_wb_gr_we && valid;
+assign rf_waddr = mem_wb_dest;
+assign rf_wdata = mem_wb_final_result;
 
 // debug info generate
 /* answer
