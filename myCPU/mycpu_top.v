@@ -139,10 +139,17 @@ assign Inst            = inst_sram_rdata;
 
 
 reg [31:0] pc_reg;
+reg if_id_valid;
 
 
 always @(posedge clk)begin
     pc_reg <= pc;
+    if (reset) begin
+        if_id_valid <= 1'b0;
+    end
+    else begin
+        if_id_valid <= valid;
+    end
 end
 
 
@@ -255,13 +262,14 @@ regfile u_regfile(
 assign rj_value  = rf_rdata1;
 assign rkd_value = rf_rdata2;
 
+wire rj_eq_rd;
 assign rj_eq_rd = (rj_value == rkd_value);
 assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_bne  && !rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-                  ) && valid;
+) && if_id_valid;
 assign br_target = (inst_beq || inst_bne || inst_bl || inst_b) ? (pc_reg + br_offs) :
                                                    /*inst_jirl*/ (rj_value + jirl_offs);
 
@@ -277,6 +285,7 @@ reg id_ex_res_from_mem;
 reg id_ex_gr_we;
 reg [4:0] id_ex_dest;
 reg [31:0] id_ex_pc;
+reg id_ex_valid;
 
 
 always @(posedge clk) begin
@@ -289,6 +298,12 @@ always @(posedge clk) begin
     id_ex_gr_we <= gr_we;
     id_ex_dest <= dest;
     id_ex_pc <= pc_reg;
+    if (reset) begin
+        id_ex_valid <= 1'b0;
+    end
+    else begin
+        id_ex_valid <= if_id_valid;
+    end
 end
 
 
@@ -308,6 +323,7 @@ reg ex_mem_res_from_mem;
 reg ex_mem_gr_we;
 reg [4:0] ex_mem_dest;
 reg [31:0] ex_mem_pc;
+reg ex_mem_valid;
 always @(posedge clk)begin
     ex_mem_alu_result <= alu_result;
     ex_mem_mem_we <= id_ex_mem_we;
@@ -316,12 +332,18 @@ always @(posedge clk)begin
     ex_mem_gr_we <= id_ex_gr_we;
     ex_mem_dest <= id_ex_dest;
     ex_mem_pc <= id_ex_pc;
+    if (reset) begin
+        ex_mem_valid <= 1'b0;
+    end
+    else begin
+        ex_mem_valid <= id_ex_valid;
+    end
 end
 
 assign data_sram_en    = 1'b1;
-assign data_sram_we    = {4{ex_mem_mem_we && valid}};
-assign data_sram_addr  = ex_mem_alu_result;
-assign data_sram_wdata = ex_mem_rkd_value;
+assign data_sram_we    = {4{id_ex_mem_we && id_ex_valid}};
+assign data_sram_addr  = alu_result;
+assign data_sram_wdata = id_ex_rkd_value;
 
 assign mem_result   = data_sram_rdata;
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_alu_result;
@@ -330,14 +352,21 @@ reg [31:0] mem_wb_final_result;
 reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
 reg [31:0] mem_wb_pc;
+reg mem_wb_valid;
 always @(posedge clk)begin
     mem_wb_gr_we <= ex_mem_gr_we;
     mem_wb_final_result <= final_result;
     mem_wb_dest <= ex_mem_dest;
     mem_wb_pc <= ex_mem_pc;
+    if (reset) begin
+        mem_wb_valid <= 1'b0;
+    end
+    else begin
+        mem_wb_valid <= ex_mem_valid;
+    end
 end
 
-assign rf_we    = mem_wb_gr_we && valid;
+assign rf_we    = mem_wb_gr_we && mem_wb_valid;
 assign rf_waddr = mem_wb_dest;
 assign rf_wdata = mem_wb_final_result;
 
