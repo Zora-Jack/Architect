@@ -118,6 +118,8 @@ wire [31:0] mem_result;
  * bug：final_result未定义
  */
 wire [31:0] final_result;
+wire stall;
+wire if_id_stall_valid;
 
 assign seq_pc       = pc + 3'h4;
 assign nextpc       = br_taken ? br_target : seq_pc;
@@ -131,11 +133,12 @@ always @(posedge clk) begin
     end
 end
 
-assign inst_sram_en    = 1'b1;
+assign inst_sram_en    = !data_sram_en && !stall;
 assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = pc;
 assign inst_sram_wdata = 32'b0;
 assign Inst            = inst_sram_rdata;
+assign if_valid        = br_taken ? 0:valid;
 
 
 reg [31:0] pc_reg;
@@ -148,7 +151,7 @@ always @(posedge clk)begin
         if_id_valid <= 1'b0;
     end
     else begin
-        if_id_valid <= valid;
+        if_id_valid <= if_valid;
     end
 end
 
@@ -302,10 +305,11 @@ always @(posedge clk) begin
         id_ex_valid <= 1'b0;
     end
     else begin
-        id_ex_valid <= if_id_valid;
+        id_ex_valid <= if_id_stall_valid;
     end
 end
-
+                    wire reg_conflict;
+                    assign reg_conflict = (id_ex_dest==rf_raddr1) || (id_ex_dest==rf_raddr2);
 
 /* answer
  * bug：alu_src1连接错误
@@ -340,10 +344,14 @@ always @(posedge clk)begin
     end
 end
 
-assign data_sram_en    = 1'b1;
+assign data_sram_en    = ex_mem_valid;
 assign data_sram_we    = {4{id_ex_mem_we && id_ex_valid}};
 assign data_sram_addr  = alu_result;
 assign data_sram_wdata = id_ex_rkd_value;
+                wire mem_conflict;
+                assign mem_conflict = id_ex_res_from_mem && data_sram_we;
+                assign stall           = reg_conflict || mem_conflict;
+                assign if_id_stall_valid = stall ? 0:if_id_valid;
 
 assign mem_result   = data_sram_rdata;
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_alu_result;
