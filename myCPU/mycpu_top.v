@@ -107,6 +107,12 @@ wire [31:0] rf_rdata2;
 wire        rf_we   ;
 wire [ 4:0] rf_waddr;
 wire [31:0] rf_wdata;
+wire rf_r1_used;
+wire rf_r2_used;
+wire stall_ex;
+wire stall_mem;
+wire stall_wb;
+wire stall;
 
 wire [31:0] alu_src1   ;
 wire [31:0] alu_src2   ;
@@ -237,6 +243,13 @@ assign src2_is_imm   = inst_slli_w |
                        inst_jirl   |
                        inst_bl     ;
 
+//检测使用的寄存器个数
+assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl);
+assign rf_r2_used =
+    inst_add_w | inst_sub_w | inst_slt | inst_sltu |
+    inst_and   | inst_or    | inst_nor | inst_xor |
+    inst_beq   | inst_bne   | inst_st_w;
+
 assign res_from_mem  = inst_ld_w;
 assign dst_is_r1     = inst_bl;
 /* answer
@@ -316,6 +329,14 @@ alu u_alu(
     .alu_src2   (id_ex_alu_src2  ),
     .alu_result (alu_result)
     );
+//id与ex的阻塞
+assign stall_ex =
+    if_id_valid && id_ex_valid && id_ex_gr_we &&
+    (id_ex_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == id_ex_dest)) ||
+     (rf_r2_used && (rf_raddr2 == id_ex_dest)));
+
+
 reg [31:0] ex_mem_alu_result;
 reg ex_mem_mem_we;
 reg [31:0] ex_mem_rkd_value;
@@ -347,6 +368,12 @@ assign data_sram_wdata = id_ex_rkd_value;
 
 assign mem_result   = data_sram_rdata;
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_alu_result;
+//id与mem的阻塞
+assign stall_mem =
+    if_id_valid && ex_mem_valid && ex_mem_gr_we &&
+    (ex_mem_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == ex_mem_dest)) ||
+     (rf_r2_used && (rf_raddr2 == ex_mem_dest)));
 
 reg [31:0] mem_wb_final_result;
 reg [4:0] mem_wb_dest;
@@ -369,7 +396,14 @@ end
 assign rf_we    = mem_wb_gr_we && mem_wb_valid;
 assign rf_waddr = mem_wb_dest;
 assign rf_wdata = mem_wb_final_result;
-
+//id与wb的阻塞
+assign stall_wb =
+    if_id_valid && mem_wb_valid && mem_wb_gr_we &&
+    (mem_wb_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == mem_wb_dest)) ||
+     (rf_r2_used && (rf_raddr2 == mem_wb_dest)));
+//总RAWstall
+assign stall = stall_ex || stall_mem || stall_wb;
 // debug info generate
 /* answer
  * bug：debug_wb_rf_we拼写错误
