@@ -133,11 +133,13 @@ always @(posedge clk) begin
         pc <= 32'h1bfffffc;     //trick: to make nextpc be 0x1c000000 during reset 
     end
     else begin
-        pc <= nextpc;
+        if (!stall)begin
+            pc <= nextpc;
+        end
     end
 end
 
-assign inst_sram_en    = 1'b1;
+assign inst_sram_en    = !stall;
 assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = pc;
 assign inst_sram_wdata = 32'b0;
@@ -149,12 +151,18 @@ reg if_id_valid;
 
 
 always @(posedge clk)begin
-    pc_reg <= pc;
+    
     if (reset) begin
         if_id_valid <= 1'b0;
     end
+    else if (br_taken) begin
+        if_id_valid <= 1'b0;
+    end
     else begin
-        if_id_valid <= valid;
+        if (!stall)begin
+            pc_reg <= pc;
+            if_id_valid <= valid;
+        end
     end
 end
 
@@ -282,7 +290,7 @@ assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-) && if_id_valid;
+) && if_id_valid && !stall;
 assign br_target = (inst_beq || inst_bne || inst_bl || inst_b) ? (pc_reg + br_offs) :
                                                    /*inst_jirl*/ (rj_value + jirl_offs);
 
@@ -315,7 +323,12 @@ always @(posedge clk) begin
         id_ex_valid <= 1'b0;
     end
     else begin
-        id_ex_valid <= if_id_valid;
+        if (stall)begin
+            id_ex_valid <= 1'b0;
+        end
+        else begin
+            id_ex_valid <= if_id_valid;
+        end
     end
 end
 
