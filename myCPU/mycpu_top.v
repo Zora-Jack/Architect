@@ -289,10 +289,10 @@ regfile u_regfile(
     );
 
 assign rj_value  = forward_ex_rj ? alu_result:
-                    forward_mem_rj ? mem_result:
+                    forward_mem_rj ? final_result:
                     forward_wb_rj ? mem_wb_final_result : rf_rdata1;
 assign rkd_value = forward_ex_rkd ? alu_result :
-                    forward_mem_rkd ? mem_result:
+                    forward_mem_rkd ? final_result:
                     forward_wb_rkd ? mem_wb_final_result : rf_rdata2;
 
 wire rj_eq_rd;
@@ -361,8 +361,8 @@ assign stall_ex =
     ((rf_r1_used && (rf_raddr1 == id_ex_dest)) ||
      (rf_r2_used && (rf_raddr2 == id_ex_dest)));
 
-assign forward_ex_rj = stall_ex && (rf_r1_used && (rf_raddr1 == id_ex_dest)) && !inst_st_w;
-assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest)) && !inst_st_w;
+assign forward_ex_rj = stall_ex && (rf_r1_used && (rf_raddr1 == id_ex_dest));
+assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
 
 
 reg [31:0] ex_mem_alu_result;
@@ -438,7 +438,7 @@ assign forward_wb_rj = stall_wb && (rf_r1_used && (rf_raddr1 == mem_wb_dest));
 assign forward_wb_rkd = stall_wb && (rf_r2_used && (rf_raddr2 == mem_wb_dest));
 
 //总RAWstall
-assign stall = stall_ex || stall_mem || stall_wb;
+assign stall = stall_ex && id_ex_res_from_mem;
 // debug info generate
 /* answer
  * bug：debug_wb_rf_we拼写错误
