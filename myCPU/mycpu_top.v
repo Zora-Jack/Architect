@@ -114,6 +114,14 @@ wire stall_mem;
 wire stall_wb;
 wire stall;
 
+wire forward_ex_rj;
+wire forward_ex_rkd;
+wire forward_mem_rj;
+wire forward_mem_rkd;
+wire forward_wb_rj;
+wire forward_wb_rkd;
+reg [31:0] mem_wb_final_result;
+
 wire [31:0] alu_src1   ;
 wire [31:0] alu_src2   ;
 wire [31:0] alu_result ;
@@ -280,8 +288,12 @@ regfile u_regfile(
     .wdata  (rf_wdata )
     );
 
-assign rj_value  = rf_rdata1;
-assign rkd_value = rf_rdata2;
+assign rj_value  = forward_ex_rj ? alu_result:
+                    forward_mem_rj ? mem_result:
+                    forward_wb_rj ? mem_wb_final_result : rf_rdata1;
+assign rkd_value = forward_ex_rkd ? alu_result :
+                    forward_mem_rkd ? mem_result:
+                    forward_wb_rkd ? mem_wb_final_result : rf_rdata2;
 
 wire rj_eq_rd;
 assign rj_eq_rd = (rj_value == rkd_value);
@@ -349,6 +361,9 @@ assign stall_ex =
     ((rf_r1_used && (rf_raddr1 == id_ex_dest)) ||
      (rf_r2_used && (rf_raddr2 == id_ex_dest)));
 
+assign forward_ex_rj = stall_ex && (rf_r1_used && (rf_raddr1 == id_ex_dest)) && !inst_st_w;
+assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest)) && !inst_st_w;
+
 
 reg [31:0] ex_mem_alu_result;
 reg ex_mem_mem_we;
@@ -388,7 +403,10 @@ assign stall_mem =
     ((rf_r1_used && (rf_raddr1 == ex_mem_dest)) ||
      (rf_r2_used && (rf_raddr2 == ex_mem_dest)));
 
-reg [31:0] mem_wb_final_result;
+assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
+assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
+
+
 reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
 reg [31:0] mem_wb_pc;
@@ -415,6 +433,10 @@ assign stall_wb =
     (mem_wb_dest != 5'd0) &&
     ((rf_r1_used && (rf_raddr1 == mem_wb_dest)) ||
      (rf_r2_used && (rf_raddr2 == mem_wb_dest)));
+
+assign forward_wb_rj = stall_wb && (rf_r1_used && (rf_raddr1 == mem_wb_dest));
+assign forward_wb_rkd = stall_wb && (rf_r2_used && (rf_raddr2 == mem_wb_dest));
+
 //总RAWstall
 assign stall = stall_ex || stall_mem || stall_wb;
 // debug info generate
