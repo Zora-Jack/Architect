@@ -1,12 +1,13 @@
 # 实验 10：算术逻辑运算指令和乘除法运算指令添加
 
-本目录是实验 10 的开发起点，Git 分支为 `exp10`，以本目录的完整文件快照
+本目录用于实验 10 开发，Git 分支为 `exp10`，最初以本目录的完整文件快照
 建立独立的根提交。`exp10` 与 `exp9` 位于同一个远程仓库的不同分支，
 两者的 Git 提交历史独立。
-`myCPU/` 中的四个 Verilog 文件采用 exp9 提交
+`myCPU/` 初始的四个 Verilog 文件采用 exp9 提交
 `260c3abd973352c9b7097d7555674ef59fa6edb5`（`release stall`）对应的源码副本，
 已有五级流水、阻塞和前递；这仅表示源码起点相同。
-新增指令尚待实现，初始化状态不代表实验 10 功能测试通过。
+目前已完成 9 条普通运算和 3 条乘法指令，累计支持 32 条指令。
+4 条除法/余数指令待实现，完整实验 10 的 36 项验收尚未完成。
 
 官方任务：[实践任务 10](https://bookdown.org/loongson/_book3/chapter-add-more-user-instr.html#subsec-exp10)。
 远程仓库：[Zora-Jack/Architect](https://github.com/Zora-Jack/Architect/tree/exp10)。
@@ -73,3 +74,20 @@ make EXP=10
 - 验证工程已通过原 `create_project.tcl` 成功创建，仿真顶层为 `tb_top`；
   本机可直接打开 `soc_verify/soc_bram/run_vivado/project/loongson.xpr`。
 - 此次检查仅验证开发起点和工程创建，尚未运行新增指令的完整功能仿真、综合或上板验证。
+
+## 乘法阶段（2026-10-05）
+
+已实现 `mul.w`、`mulh.w`、`mulh.wu`。独立 Multiplier IP 配置保存在
+`soc_verify/soc_bram/rtl/xilinx_ip/mul_ip/mul_ip.xci`：A/B 各 33 位 Signed，
+完整输出 66 位，使用 Mults/DSP，流水级数为 0。
+
+ID 按乘法类型补符号位或补零，操作数和 `mul_op` 同时进入 ID/EX。
+EX 选择乘积的低/高 32 位，通过 `op_result` 统一接入前递和后续写回。
+
+Vivado XSim 2025.1 的官方测试子集已通过全部 32 个功能点和参考 trace 比对：
+前序 n1–n29，加上原 n32/n33/n34 三个乘法测试。验证只在临时副本中跳过
+四个尚未实现的除法/余数调用，并由官方参考 CPU 重新生成匹配的 trace；
+原始测试镜像、参考 trace 和官方测试函数内容保留。
+
+完整官方程序仍按 n30/n31 除法、n32–n34 乘法、n35/n36 余数的顺序执行。
+后续完成除法后恢复完整 36 项验收。此阶段的功能仿真结果尚不代表综合时序或上板验收通过。
