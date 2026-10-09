@@ -41,6 +41,7 @@ reg  [31:0] pc;
 
 wire [11:0] alu_op;
 wire [2:0]  mul_op;
+wire [3:0]  div_op;
 wire        load_op;
 wire        src1_is_pc;
 wire        src2_is_imm;
@@ -106,6 +107,11 @@ wire        inst_mul_w;
 wire        inst_mulh_w;
 wire        inst_mulh_wu;
 wire        is_mul;
+wire        inst_div_w;
+wire        inst_mod_w;
+wire        inst_div_wu;
+wire        inst_mod_wu;
+wire        is_div;
 
 wire        need_ui5;
 wire        need_ui12;
@@ -145,6 +151,12 @@ wire [32:0] mul_src1   ;
 wire [32:0] mul_src2   ;
 wire [65:0] mul_product;
 wire [31:0] mul_result ;
+
+wire [32:0] div_src1   ;
+wire [32:0] div_src2   ;
+wire [79:0] div_product;
+wire [31:0] div_result ;
+
 wire [31:0] op_result  ;
 
 wire [31:0] mem_result;
@@ -178,6 +190,7 @@ assign Inst            = inst_sram_rdata;
 reg [31:0] pc_reg;
 reg if_id_valid;
 reg id_ex_is_mul;
+reg id_ex_is_div;
 
 
 always @(posedge clk)begin
@@ -248,6 +261,10 @@ assign inst_pcaddu12i = op_31_26_d[6'h07] & ~Inst[25];
 assign inst_mul_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h18];
 assign inst_mulh_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h19];
 assign inst_mulh_wu = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h1a];
+assign inst_div_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h00];
+assign inst_mod_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h01];
+assign inst_div_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h02];
+assign inst_mod_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h03];
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld_w | inst_st_w
                     | inst_jirl | inst_bl | inst_pcaddu12i;
@@ -266,6 +283,12 @@ assign is_mul     = inst_mul_w | inst_mulh_w | inst_mulh_wu;
 assign mul_op[ 0] = inst_mul_w;
 assign mul_op[ 1] = inst_mulh_w;
 assign mul_op[ 2] = inst_mulh_wu;
+assign is_div     = inst_div_w | inst_div_wu | inst_mod_w | inst_mod_wu;
+assign div_op[ 0] = inst_div_w;
+assign div_op[ 1] = inst_mod_w;
+assign div_op[ 2] = inst_div_wu;
+assign div_op[ 3] = inst_mod_wu;
+
 
 assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
 assign need_ui12  =  inst_andi | inst_ori | inst_xori ;
@@ -312,7 +335,7 @@ assign rf_r2_used =
     inst_and   | inst_or    | inst_nor | inst_xor |
     inst_beq   | inst_bne   | inst_st_w| inst_sll_w |
     inst_srl_w | inst_sra_w | inst_mul_w|inst_mulh_w|
-    inst_mulh_wu;
+    inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu;
 
 assign res_from_mem  = inst_ld_w;
 assign dst_is_r1     = inst_bl;
@@ -360,6 +383,10 @@ assign mul_src1 = mul_op[1]?{rj_value[31],rj_value}:
                     {1'b0,rj_value};
 assign mul_src2 = mul_op[1]?{rkd_value[31],rkd_value}:
                     {1'b0,rkd_value};
+assign div_src1 = (div_op[0] | div_op[1])?{rj_value[31],rj_value}:
+                    {1'b0,rj_value};
+assign div_src2 = (div_op[0] | div_op[1])?{rkd_value[31],rkd_value}:
+                    {1'b0,rkd_value};
 
 reg [11:0] id_ex_alu_op;
 reg [31:0] id_ex_alu_src1;
@@ -367,6 +394,9 @@ reg [31:0] id_ex_alu_src2;
 reg [2:0]  id_ex_mul_op;
 reg [32:0] id_ex_mul_src1;
 reg [32:0] id_ex_mul_src2;
+reg [3:0]  id_ex_div_op;
+reg [32:0] id_ex_div_src1;
+reg [32:0] id_ex_div_src2;
 
 reg id_ex_mem_we;
 reg [31:0] id_ex_rkd_value;
@@ -375,28 +405,47 @@ reg id_ex_gr_we;
 reg [4:0] id_ex_dest;
 reg [31:0] id_ex_pc;
 reg id_ex_valid;
+wire div_start;
+wire div_done;
+wire div_wait;
+reg div_sent;
 
 
 always @(posedge clk) begin
-    id_ex_alu_op <= alu_op;
-    id_ex_alu_src1 <= alu_src1;
-    id_ex_alu_src2 <= alu_src2;
-    id_ex_mem_we <= mem_we;
-    id_ex_rkd_value <= rkd_value;
-    id_ex_res_from_mem <= res_from_mem;
-    id_ex_gr_we <= gr_we;
-    id_ex_dest <= dest;
-    id_ex_pc <= pc_reg;
-    id_ex_mul_op <= mul_op;
-    id_ex_mul_src1 <= mul_src1;
-    id_ex_mul_src2 <= mul_src2;
-    id_ex_is_mul <= is_mul;
+    if (!div_wait)begin
+        id_ex_alu_op <= alu_op;
+        id_ex_alu_src1 <= alu_src1;
+        id_ex_alu_src2 <= alu_src2;
+        id_ex_mem_we <= mem_we;
+        id_ex_rkd_value <= rkd_value;
+        id_ex_res_from_mem <= res_from_mem;
+        id_ex_gr_we <= gr_we;
+        id_ex_dest <= dest;
+        id_ex_pc <= pc_reg;
+        id_ex_mul_op <= mul_op;
+        id_ex_mul_src1 <= mul_src1;
+        id_ex_mul_src2 <= mul_src2;
+        id_ex_is_mul <= is_mul;
+        id_ex_div_op <= div_op;
+        id_ex_div_src1 <= div_src1;
+        id_ex_div_src2 <= div_src2;
+        id_ex_is_div <= is_div;
+    end
     if (reset) begin
         id_ex_valid <= 1'b0;
+        div_sent <= 1'b0;
     end
     else begin
+        if (div_start)begin
+                div_sent <= 1'b1;
+            end
+        else if (div_done)begin
+            div_sent <= 1'b0;
+        end
         if (stall)begin
-            id_ex_valid <= 1'b0;
+            if (!div_wait)begin
+                id_ex_valid <= 1'b0;
+            end
         end
         else begin
             id_ex_valid <= if_id_valid;
@@ -408,6 +457,26 @@ end
 /* answer
  * bug：alu_src1连接错误
  */
+
+
+
+assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent;
+
+
+div_ip u_div_ip(
+    .aclk(clk),
+    .aresetn(~reset),
+    .s_axis_dividend_tvalid(div_start),
+    .s_axis_divisor_tvalid(div_start),
+    .s_axis_dividend_tdata({7'b0,id_ex_div_src1}),
+    .s_axis_divisor_tdata({7'b0,id_ex_div_src2}),
+    .m_axis_dout_tvalid(div_done),
+    .m_axis_dout_tdata(div_product)
+);
+
+assign div_wait = id_ex_valid && id_ex_is_div && !div_done;
+assign div_result = (id_ex_div_op[1] | id_ex_div_op[3]) ?
+                    div_product[31:0] : div_product[71:40];
 
 mul_ip u_mul_ip(
     .A(id_ex_mul_src1),
@@ -432,7 +501,8 @@ assign stall_ex =
 
 assign forward_ex_rj = stall_ex && (rf_r1_used && (rf_raddr1 == id_ex_dest));
 assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
-assign op_result = id_ex_is_mul ? mul_result:alu_result;
+assign op_result = id_ex_is_mul ? mul_result:
+                    id_ex_is_div ? div_result:alu_result;
 
 reg [31:0] ex_mem_op_result;
 reg ex_mem_mem_we;
@@ -454,7 +524,12 @@ always @(posedge clk)begin
         ex_mem_valid <= 1'b0;
     end
     else begin
-        ex_mem_valid <= id_ex_valid;
+        if (!div_wait)begin
+            ex_mem_valid <= id_ex_valid;
+        end
+        else begin
+            ex_mem_valid <= 1'b0;
+        end
     end
 end
 
@@ -507,7 +582,7 @@ assign forward_wb_rj = stall_wb && (rf_r1_used && (rf_raddr1 == mem_wb_dest));
 assign forward_wb_rkd = stall_wb && (rf_r2_used && (rf_raddr2 == mem_wb_dest));
 
 //总RAWstall
-assign stall = stall_ex && id_ex_res_from_mem;
+assign stall = (stall_ex && id_ex_res_from_mem) | div_wait;
 // debug info generate
 /* answer
  * bug：debug_wb_rf_we拼写错误
