@@ -127,7 +127,6 @@ wire        inst_ld;
 wire        need_ui5;
 wire        need_ui12;
 wire        need_si12;
-wire        need_si16;
 wire        need_si20;
 wire        need_si26;
 wire        src2_is_4;
@@ -321,7 +320,6 @@ assign inst_ld    = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
 assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
 assign need_ui12  =  inst_andi | inst_ori | inst_xori ;
 assign need_si12  =  inst_addi_w | inst_ld | inst_st | inst_slti | inst_sltui;
-assign need_si16  =  inst_jirl | inst_beq | inst_bne;
 assign need_si20  =  inst_lu12i_w | inst_pcaddu12i;
 assign need_si26  =  inst_b | inst_bl;
 assign src2_is_4  =  inst_jirl | inst_bl;
@@ -559,7 +557,6 @@ assign op_result = id_ex_is_mul ? mul_result:
 reg [31:0] ex_mem_op_result;
 reg ex_mem_signed;
 reg [3:0]  ex_mem_mem_re;
-reg [31:0] ex_mem_rkd_value;
 reg ex_mem_res_from_mem;
 reg ex_mem_gr_we;
 reg [4:0] ex_mem_dest;
@@ -567,7 +564,6 @@ reg [31:0] ex_mem_pc;
 reg ex_mem_valid;
 always @(posedge clk)begin
     ex_mem_op_result <= op_result;
-    ex_mem_rkd_value <= id_ex_rkd_value;
     ex_mem_res_from_mem <= id_ex_res_from_mem;
     ex_mem_gr_we <= id_ex_gr_we;
     ex_mem_dest <= id_ex_dest;
@@ -621,7 +617,7 @@ assign mem_result =
     (ex_mem_mem_re == 4'b0011) ? load_half_result :
     (ex_mem_mem_re == 4'b1111) ? data_sram_rdata  :
                                32'b0;
-                               
+
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_op_result;
 //id与mem的阻塞
 assign stall_mem =
