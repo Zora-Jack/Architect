@@ -42,7 +42,6 @@ reg  [31:0] pc;
 wire [11:0] alu_op;
 wire [2:0]  mul_op;
 wire [3:0]  div_op;
-wire        load_op;
 wire        src1_is_pc;
 wire        src2_is_imm;
 wire        res_from_mem;
@@ -121,6 +120,7 @@ wire        inst_ld_bu;
 wire        inst_ld_hu;
 wire        inst_st_b;
 wire        inst_st_h;
+wire        inst_cond_br;
 wire        inst_st;
 wire        inst_ld;
 
@@ -312,6 +312,7 @@ assign div_op[ 0] = inst_div_w;
 assign div_op[ 1] = inst_mod_w;
 assign div_op[ 2] = inst_div_wu;
 assign div_op[ 3] = inst_mod_wu;
+assign inst_cond_br = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
 assign inst_st    = inst_st_b | inst_st_h | inst_st_w;
 assign inst_ld    = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
 
@@ -335,8 +336,7 @@ assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
 
 assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
 
-assign src_reg_is_rd = inst_beq | inst_bne | inst_st |
-                        inst_blt | inst_bge | inst_bltu | inst_bgeu;
+assign src_reg_is_rd = inst_cond_br | inst_st;
 
 assign src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
 
@@ -360,19 +360,16 @@ assign src2_is_imm   = inst_slli_w |
 assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl | inst_pcaddu12i);
 assign rf_r2_used =
     inst_add_w | inst_sub_w | inst_slt | inst_sltu |
-    inst_and   | inst_or    | inst_nor | inst_xor |
-    inst_beq   | inst_bne   | inst_st  | inst_sll_w |
-    inst_srl_w | inst_sra_w | inst_mul_w | inst_mulh_w |
-    inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu |
-    inst_blt | inst_bge | inst_bltu | inst_bgeu;
+    inst_and | inst_or | inst_nor | inst_xor |
+    inst_sll_w | inst_srl_w | inst_sra_w |
+    inst_cond_br | inst_st | is_mul | is_div;
 
 assign res_from_mem  = inst_ld;
 assign dst_is_r1     = inst_bl;
 /* answer
  * bug：inst_bl需要写回通用寄存器堆
  */
-assign gr_we         = ~inst_st & ~inst_beq & ~inst_bne & ~inst_b & 
-                        ~inst_blt & ~inst_bge & ~inst_bltu & ~inst_bgeu;
+assign gr_we = ~(inst_st | inst_cond_br | inst_b);
 assign dest          = dst_is_r1 ? 5'd1 : rd;
 
 assign rf_raddr1 = rj;
@@ -415,9 +412,9 @@ assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_bl
                    || inst_b
 ) && if_id_valid && !stall;
-assign br_target = (inst_beq || inst_bne || inst_bl || inst_b ||
-                    inst_blt || inst_bge || inst_bltu || inst_bgeu) ? (pc_reg + br_offs) :
-                                                   /*inst_jirl*/ (rj_value + jirl_offs);
+assign br_target = (inst_cond_br | inst_bl | inst_b)
+                 ? (pc_reg + br_offs)
+                 : (rj_value + jirl_offs);
 
 assign alu_src1 = src1_is_pc  ? pc_reg[31:0] : rj_value;
 assign alu_src2 = src2_is_imm ? imm : rkd_value;
@@ -560,7 +557,6 @@ assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
 reg [31:0] ex_mem_op_result;
-reg [3:0]  ex_mem_mem_we;
 reg ex_mem_signed;
 reg [3:0]  ex_mem_mem_re;
 reg [31:0] ex_mem_rkd_value;
@@ -571,7 +567,6 @@ reg [31:0] ex_mem_pc;
 reg ex_mem_valid;
 always @(posedge clk)begin
     ex_mem_op_result <= op_result;
-    ex_mem_mem_we <= id_ex_mem_we;
     ex_mem_rkd_value <= id_ex_rkd_value;
     ex_mem_res_from_mem <= id_ex_res_from_mem;
     ex_mem_gr_we <= id_ex_gr_we;
