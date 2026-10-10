@@ -112,6 +112,10 @@ wire        inst_mod_w;
 wire        inst_div_wu;
 wire        inst_mod_wu;
 wire        is_div;
+wire        inst_blt;
+wire        inst_bge;
+wire        inst_bltu;
+wire        inst_bgeu;
 
 wire        need_ui5;
 wire        need_ui12;
@@ -265,6 +269,10 @@ assign inst_div_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & o
 assign inst_mod_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h01];
 assign inst_div_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h02];
 assign inst_mod_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h03];
+assign inst_blt    = op_31_26_d[6'h18];
+assign inst_bge    = op_31_26_d[6'h19];
+assign inst_bltu   = op_31_26_d[6'h1a];
+assign inst_bgeu   = op_31_26_d[6'h1b];
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld_w | inst_st_w
                     | inst_jirl | inst_bl | inst_pcaddu12i;
@@ -308,7 +316,8 @@ assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
 
 assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
 
-assign src_reg_is_rd = inst_beq | inst_bne | inst_st_w;
+assign src_reg_is_rd = inst_beq | inst_bne | inst_st_w | 
+                        inst_blt | inst_bge | inst_bltu | inst_bgeu;
 
 assign src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
 
@@ -333,16 +342,18 @@ assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl | inst_pcaddu12i);
 assign rf_r2_used =
     inst_add_w | inst_sub_w | inst_slt | inst_sltu |
     inst_and   | inst_or    | inst_nor | inst_xor |
-    inst_beq   | inst_bne   | inst_st_w| inst_sll_w |
-    inst_srl_w | inst_sra_w | inst_mul_w|inst_mulh_w|
-    inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu;
+    inst_beq   | inst_bne   | inst_st_w | inst_sll_w |
+    inst_srl_w | inst_sra_w | inst_mul_w | inst_mulh_w |
+    inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu |
+    inst_blt | inst_bge | inst_bltu | inst_bgeu;
 
 assign res_from_mem  = inst_ld_w;
 assign dst_is_r1     = inst_bl;
 /* answer
  * bug：inst_bl需要写回通用寄存器堆
  */
-assign gr_we         = ~inst_st_w & ~inst_beq & ~inst_bne & ~inst_b;
+assign gr_we         = ~inst_st_w & ~inst_beq & ~inst_bne & ~inst_b & 
+                        ~inst_blt & ~inst_bge & ~inst_bltu & ~inst_bgeu;
 assign mem_we        = inst_st_w;
 assign dest          = dst_is_r1 ? 5'd1 : rd;
 
@@ -367,14 +378,27 @@ assign rkd_value = forward_ex_rkd ? op_result :
                     forward_wb_rkd ? mem_wb_final_result : rf_rdata2;
 
 wire rj_eq_rd;
+wire rj_l_rd;
+wire rj_ge_rd;
+wire rj_lu_rd;
+wire rj_geu_rd;
 assign rj_eq_rd = (rj_value == rkd_value);
+assign rj_l_rd = ($signed(rj_value) < $signed(rkd_value));
+assign rj_ge_rd = ($signed(rj_value) >= $signed(rkd_value));
+assign rj_lu_rd = (rj_value < rkd_value);
+assign rj_geu_rd = (rj_value >= rkd_value);
 assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_bne  && !rj_eq_rd
+                   || inst_blt  &&  rj_l_rd
+                   || inst_bge  &&  rj_ge_rd
+                   || inst_bltu &&  rj_lu_rd
+                   || inst_bgeu &&  rj_geu_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
 ) && if_id_valid && !stall;
-assign br_target = (inst_beq || inst_bne || inst_bl || inst_b) ? (pc_reg + br_offs) :
+assign br_target = (inst_beq || inst_bne || inst_bl || inst_b ||
+                    inst_blt || inst_bge || inst_bltu || inst_bgeu) ? (pc_reg + br_offs) :
                                                    /*inst_jirl*/ (rj_value + jirl_offs);
 
 assign alu_src1 = src1_is_pc  ? pc_reg[31:0] : rj_value;
