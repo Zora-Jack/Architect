@@ -48,7 +48,6 @@ wire        src2_is_imm;
 wire        res_from_mem;
 wire        dst_is_r1;
 wire        gr_we;
-wire        mem_we;
 wire        src_reg_is_rd;
 wire [4: 0] dest;
 wire [31:0] rj_value;
@@ -116,6 +115,14 @@ wire        inst_blt;
 wire        inst_bge;
 wire        inst_bltu;
 wire        inst_bgeu;
+wire        inst_ld_b;
+wire        inst_ld_h;
+wire        inst_ld_bu;
+wire        inst_ld_hu;
+wire        inst_st_b;
+wire        inst_st_h;
+wire        inst_st;
+wire        inst_ld;
 
 wire        need_ui5;
 wire        need_ui12;
@@ -273,8 +280,17 @@ assign inst_blt    = op_31_26_d[6'h18];
 assign inst_bge    = op_31_26_d[6'h19];
 assign inst_bltu   = op_31_26_d[6'h1a];
 assign inst_bgeu   = op_31_26_d[6'h1b];
+assign inst_ld_b   = op_31_26_d[6'h0a] & op_25_22_d[4'h0];
+assign inst_ld_h   = op_31_26_d[6'h0a] & op_25_22_d[4'h1];
+assign inst_ld_bu  = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
+assign inst_ld_hu  = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
+assign inst_st_b   = op_31_26_d[6'h0a] & op_25_22_d[4'h4];
+assign inst_st_h   = op_31_26_d[6'h0a] & op_25_22_d[4'h5]; 
 
-assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld_w | inst_st_w
+
+
+
+assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld | inst_st
                     | inst_jirl | inst_bl | inst_pcaddu12i;
 assign alu_op[ 1] = inst_sub_w;
 assign alu_op[ 2] = inst_slt | inst_slti;
@@ -296,11 +312,14 @@ assign div_op[ 0] = inst_div_w;
 assign div_op[ 1] = inst_mod_w;
 assign div_op[ 2] = inst_div_wu;
 assign div_op[ 3] = inst_mod_wu;
+assign inst_st    = inst_st_b | inst_st_h | inst_st_w;
+assign inst_ld    = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
+
 
 
 assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
 assign need_ui12  =  inst_andi | inst_ori | inst_xori ;
-assign need_si12  =  inst_addi_w | inst_ld_w | inst_st_w | inst_slti | inst_sltui;
+assign need_si12  =  inst_addi_w | inst_ld | inst_st | inst_slti | inst_sltui;
 assign need_si16  =  inst_jirl | inst_beq | inst_bne;
 assign need_si20  =  inst_lu12i_w | inst_pcaddu12i;
 assign need_si26  =  inst_b | inst_bl;
@@ -316,7 +335,7 @@ assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
 
 assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
 
-assign src_reg_is_rd = inst_beq | inst_bne | inst_st_w | 
+assign src_reg_is_rd = inst_beq | inst_bne | inst_st |
                         inst_blt | inst_bge | inst_bltu | inst_bgeu;
 
 assign src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
@@ -325,8 +344,8 @@ assign src2_is_imm   = inst_slli_w |
                        inst_srli_w |
                        inst_srai_w |
                        inst_addi_w |
-                       inst_ld_w   |
-                       inst_st_w   |
+                       inst_ld     |
+                       inst_st     |
                        inst_lu12i_w|
                        inst_jirl   |
                        inst_bl     |
@@ -342,19 +361,18 @@ assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl | inst_pcaddu12i);
 assign rf_r2_used =
     inst_add_w | inst_sub_w | inst_slt | inst_sltu |
     inst_and   | inst_or    | inst_nor | inst_xor |
-    inst_beq   | inst_bne   | inst_st_w | inst_sll_w |
+    inst_beq   | inst_bne   | inst_st  | inst_sll_w |
     inst_srl_w | inst_sra_w | inst_mul_w | inst_mulh_w |
     inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu |
     inst_blt | inst_bge | inst_bltu | inst_bgeu;
 
-assign res_from_mem  = inst_ld_w;
+assign res_from_mem  = inst_ld;
 assign dst_is_r1     = inst_bl;
 /* answer
  * bug：inst_bl需要写回通用寄存器堆
  */
-assign gr_we         = ~inst_st_w & ~inst_beq & ~inst_bne & ~inst_b & 
+assign gr_we         = ~inst_st & ~inst_beq & ~inst_bne & ~inst_b & 
                         ~inst_blt & ~inst_bge & ~inst_bltu & ~inst_bgeu;
-assign mem_we        = inst_st_w;
 assign dest          = dst_is_r1 ? 5'd1 : rd;
 
 assign rf_raddr1 = rj;
@@ -422,7 +440,7 @@ reg [3:0]  id_ex_div_op;
 reg [32:0] id_ex_div_src1;
 reg [32:0] id_ex_div_src2;
 
-reg id_ex_mem_we;
+reg [3:0]  id_ex_mem_we;
 reg [31:0] id_ex_rkd_value;
 reg id_ex_res_from_mem;
 reg id_ex_gr_we;
@@ -433,16 +451,29 @@ wire div_start;
 wire div_done;
 wire div_wait;
 reg div_sent;
+wire [3:0] mem_we_loc;
+wire mem_signed;
+wire [3:0] mem_re_loc;
+assign mem_we_loc = inst_st_b?4'b0001:
+                inst_st_h?4'b0011:
+                inst_st_w?4'b1111:4'b0;
+assign mem_signed = inst_ld_b | inst_ld_h | inst_ld_w;
+assign mem_re_loc = (inst_ld_b|inst_ld_bu)?4'b0001:
+                    (inst_ld_h|inst_ld_hu)?4'b0011:
+                    inst_ld_w?4'b1111:4'b0000;
 
-
+reg id_ex_mem_signed;
+reg [3:0] id_ex_mem_re_loc;
 always @(posedge clk) begin
     if (!div_wait)begin
         id_ex_alu_op <= alu_op;
         id_ex_alu_src1 <= alu_src1;
         id_ex_alu_src2 <= alu_src2;
-        id_ex_mem_we <= mem_we;
+        id_ex_mem_we <= mem_we_loc;
         id_ex_rkd_value <= rkd_value;
         id_ex_res_from_mem <= res_from_mem;
+        id_ex_mem_re_loc <= mem_re_loc;
+        id_ex_mem_signed <= mem_signed;
         id_ex_gr_we <= gr_we;
         id_ex_dest <= dest;
         id_ex_pc <= pc_reg;
@@ -529,7 +560,9 @@ assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
 reg [31:0] ex_mem_op_result;
-reg ex_mem_mem_we;
+reg [3:0]  ex_mem_mem_we;
+reg ex_mem_signed;
+reg [3:0]  ex_mem_mem_re;
 reg [31:0] ex_mem_rkd_value;
 reg ex_mem_res_from_mem;
 reg ex_mem_gr_we;
@@ -544,6 +577,8 @@ always @(posedge clk)begin
     ex_mem_gr_we <= id_ex_gr_we;
     ex_mem_dest <= id_ex_dest;
     ex_mem_pc <= id_ex_pc;
+    ex_mem_signed <= id_ex_mem_signed;
+    ex_mem_mem_re <= id_ex_mem_re_loc;
     if (reset) begin
         ex_mem_valid <= 1'b0;
     end
@@ -556,13 +591,42 @@ always @(posedge clk)begin
         end
     end
 end
+wire [7:0]  load_byte;
+wire [15:0] load_half;
+wire [31:0] load_byte_result;
+wire [31:0] load_half_result;
+
+assign load_byte =
+    (ex_mem_op_result[1:0] == 2'b00) ? data_sram_rdata[7:0]   :
+    (ex_mem_op_result[1:0] == 2'b01) ? data_sram_rdata[15:8]  :
+    (ex_mem_op_result[1:0] == 2'b10) ? data_sram_rdata[23:16] :
+                                      data_sram_rdata[31:24];
+
+// 自然对齐的半字：偏移为 0 或 2
+assign load_half = ex_mem_op_result[1]
+                 ? data_sram_rdata[31:16]
+                 : data_sram_rdata[15:0];
 
 assign data_sram_en    = 1'b1;
-assign data_sram_we    = {4{id_ex_mem_we && id_ex_valid}};
+assign data_sram_we    = id_ex_valid?(id_ex_mem_we << op_result[1:0]):4'b0;
 assign data_sram_addr  = op_result;
-assign data_sram_wdata = id_ex_rkd_value;
+assign data_sram_wdata = id_ex_rkd_value << {op_result[1:0],3'b000};
 
-assign mem_result   = data_sram_rdata;
+
+assign load_byte_result = ex_mem_signed
+                        ? {{24{load_byte[7]}}, load_byte}
+                        : {24'b0, load_byte};
+
+assign load_half_result = ex_mem_signed
+                        ? {{16{load_half[15]}}, load_half}
+                        : {16'b0, load_half};
+
+assign mem_result =
+    (ex_mem_mem_re == 4'b0001) ? load_byte_result :
+    (ex_mem_mem_re == 4'b0011) ? load_half_result :
+    (ex_mem_mem_re == 4'b1111) ? data_sram_rdata  :
+                               32'b0;
+                               
 assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_op_result;
 //id与mem的阻塞
 assign stall_mem =
