@@ -22,18 +22,9 @@ module mycpu_top(
 reg         reset;
 always @(posedge clk) reset <= ~resetn;
 
-reg         valid;
-always @(posedge clk) begin
-    if (reset) begin
-        valid <= 1'b0;
-    end
-    else begin
-        valid <= 1'b1;
-    end
-end
 
-wire [31:0] seq_pc;
-wire [31:0] nextpc;
+
+
 wire        br_taken;
 wire [31:0] br_target;
 wire [31:0] Inst;
@@ -176,45 +167,72 @@ wire [31:0] mem_result;
  */
 wire [31:0] final_result;
 
-assign seq_pc       = pc + 3'h4;
-assign nextpc       = br_taken ? br_target : seq_pc;
-
-always @(posedge clk) begin
-    if (reset) begin
-        pc <= 32'h1bfffffc;     //trick: to make nextpc be 0x1c000000 during reset 
-    end
-    else begin
-        if (!stall)begin
-            pc <= nextpc;
-        end
-    end
-end
-
-assign inst_sram_en    = !stall;
-assign inst_sram_we    = 4'b0;
-assign inst_sram_addr  = pc;
-assign inst_sram_wdata = 32'b0;
-assign Inst            = inst_sram_rdata;
-
 
 reg [31:0] pc_reg;
+reg [31:0] fetch_pc;
+reg [31:0] fetch_buf_inst;
+reg [31:0] fetch_buf_pc;
+reg [31:0] if_id_inst;
+reg fetch_pending;
+reg fetch_buf_valid;
 reg if_id_valid;
 reg id_ex_is_mul;
 reg id_ex_is_div;
 
+wire fetch_fire;
+wire id_allowin;
+assign id_allowin = !if_id_valid || !stall;
+assign fetch_fire = !reset && !stall && !fetch_buf_valid;
+assign inst_sram_en    = fetch_fire;
+assign inst_sram_we    = 4'b0;
+assign inst_sram_addr  = pc;
+assign inst_sram_wdata = 32'b0;
+assign Inst            = if_id_inst;
 
-always @(posedge clk)begin
-    
+
+always @(posedge clk) begin
     if (reset) begin
-        if_id_valid <= 1'b0;
+        pc              <= 32'h1c000000;
+        fetch_pending   <= 1'b0;
+        if_id_valid     <= 1'b0;
+        fetch_buf_valid <= 1'b0;
     end
     else if (br_taken) begin
-        if_id_valid <= 1'b0;
+        pc              <= br_target;
+        fetch_pending   <= 1'b0;
+        if_id_valid     <= 1'b0;
+        fetch_buf_valid <= 1'b0;
     end
     else begin
-        if (!stall)begin
-            pc_reg <= pc;
-            if_id_valid <= valid;
+        // 1. 发出新请求
+        fetch_pending <= fetch_fire;
+
+        if (fetch_fire) begin
+            fetch_pc <= pc;
+            pc       <= pc + 32'd4;
+        end
+
+        // 2. 接收上一拍请求的返回
+        if (id_allowin) begin
+            if (fetch_buf_valid) begin
+                if_id_inst      <= fetch_buf_inst;
+                pc_reg          <= fetch_buf_pc;
+                if_id_valid     <= 1'b1;
+                fetch_buf_valid <= 1'b0;
+            end
+            else if (fetch_pending) begin
+                if_id_inst  <= inst_sram_rdata;
+                pc_reg      <= fetch_pc;
+                if_id_valid <= 1'b1;
+            end
+            else begin
+                if_id_valid <= 1'b0;
+            end
+        end
+        else if (fetch_pending) begin
+            fetch_buf_inst  <= inst_sram_rdata;
+            fetch_buf_pc    <= fetch_pc;
+            fetch_buf_valid <= 1'b1;
         end
     end
 end
