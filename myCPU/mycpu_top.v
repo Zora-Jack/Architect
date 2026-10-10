@@ -396,10 +396,13 @@ wire rj_ge_rd;
 wire rj_lu_rd;
 wire rj_geu_rd;
 assign rj_eq_rd = (rj_value == rkd_value);
-assign rj_l_rd = ($signed(rj_value) < $signed(rkd_value));
-assign rj_ge_rd = ($signed(rj_value) >= $signed(rkd_value));
 assign rj_lu_rd = (rj_value < rkd_value);
-assign rj_geu_rd = (rj_value >= rkd_value);
+// Signed ordering differs from unsigned ordering only when signs differ.
+assign rj_l_rd = (rj_value[31] ^ rkd_value[31])
+              ? rj_value[31]
+              : rj_lu_rd;
+assign rj_ge_rd  = ~rj_l_rd;
+assign rj_geu_rd = ~rj_lu_rd;
 assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_bne  && !rj_eq_rd
                    || inst_blt  &&  rj_l_rd
