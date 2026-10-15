@@ -1,0 +1,695 @@
+module mycpu_top(
+    input  wire        clk,
+    input  wire        resetn,
+    // inst sram interface
+    output wire [3:0]  inst_sram_we,
+    output wire        inst_sram_en,
+    output wire [31:0] inst_sram_addr,
+    output wire [31:0] inst_sram_wdata,
+    input  wire [31:0] inst_sram_rdata,
+    // data sram interface
+    output wire [3:0]  data_sram_we,
+    output wire        data_sram_en,
+    output wire [31:0] data_sram_addr,
+    output wire [31:0] data_sram_wdata,
+    input  wire [31:0] data_sram_rdata,
+    // trace debug interface
+    output wire [31:0] debug_wb_pc,
+    output wire [ 3:0] debug_wb_rf_we,
+    output wire [ 4:0] debug_wb_rf_wnum,
+    output wire [31:0] debug_wb_rf_wdata
+);
+reg         reset;
+always @(posedge clk) reset <= ~resetn;
+
+
+
+
+wire        br_taken;
+wire [31:0] br_target;
+wire [31:0] Inst;
+reg  [31:0] pc;
+
+wire [11:0] alu_op;
+wire [2:0]  mul_op;
+wire [3:0]  div_op;
+wire        src1_is_pc;
+wire        src2_is_imm;
+wire        res_from_mem;
+wire        dst_is_r1;
+wire        gr_we;
+wire        src_reg_is_rd;
+wire [4: 0] dest;
+wire [31:0] rj_value;
+wire [31:0] rkd_value;
+wire [31:0] imm;
+wire [31:0] br_offs;
+wire [31:0] jirl_offs;
+
+wire [ 5:0] op_31_26;
+wire [ 3:0] op_25_22;
+wire [ 1:0] op_21_20;
+wire [ 4:0] op_19_15;
+wire [ 4:0] rd;
+wire [ 4:0] rj;
+wire [ 4:0] rk;
+wire [11:0] i12;
+wire [19:0] i20;
+wire [15:0] i16;
+wire [25:0] i26;
+
+wire [63:0] op_31_26_d;
+wire [15:0] op_25_22_d;
+wire [ 3:0] op_21_20_d;
+wire [31:0] op_19_15_d;
+
+wire        inst_add_w;
+wire        inst_sub_w;
+wire        inst_slt;
+wire        inst_sltu;
+wire        inst_nor;
+wire        inst_and;
+wire        inst_or;
+wire        inst_xor;
+wire        inst_slli_w;
+wire        inst_srli_w;
+wire        inst_srai_w;
+wire        inst_addi_w;
+wire        inst_ld_w;
+wire        inst_st_w;
+wire        inst_jirl;
+wire        inst_b;
+wire        inst_bl;
+wire        inst_beq;
+wire        inst_bne;
+wire        inst_lu12i_w;
+wire        inst_andi;
+wire        inst_ori;
+wire        inst_xori;
+wire        inst_slti;
+wire        inst_sltui;
+wire        inst_sll_w;
+wire        inst_srl_w;
+wire        inst_sra_w;
+wire        inst_pcaddu12i;
+wire        inst_mul_w;
+wire        inst_mulh_w;
+wire        inst_mulh_wu;
+wire        is_mul;
+wire        inst_div_w;
+wire        inst_mod_w;
+wire        inst_div_wu;
+wire        inst_mod_wu;
+wire        is_div;
+wire        inst_blt;
+wire        inst_bge;
+wire        inst_bltu;
+wire        inst_bgeu;
+wire        inst_ld_b;
+wire        inst_ld_h;
+wire        inst_ld_bu;
+wire        inst_ld_hu;
+wire        inst_st_b;
+wire        inst_st_h;
+wire        inst_cond_br;
+wire        inst_st;
+wire        inst_ld;
+
+wire        need_ui5;
+wire        need_ui12;
+wire        need_si12;
+wire        need_si20;
+wire        need_si26;
+wire        src2_is_4;
+
+wire [ 4:0] rf_raddr1;
+wire [31:0] rf_rdata1;
+wire [ 4:0] rf_raddr2;
+wire [31:0] rf_rdata2;
+wire        rf_we   ;
+wire [ 4:0] rf_waddr;
+wire [31:0] rf_wdata;
+wire rf_r1_used;
+wire rf_r2_used;
+wire stall_ex;
+wire stall_mem;
+wire stall_wb;
+wire stall;
+
+wire forward_ex_rj;
+wire forward_ex_rkd;
+wire forward_mem_rj;
+wire forward_mem_rkd;
+wire forward_wb_rj;
+wire forward_wb_rkd;
+reg [31:0] mem_wb_final_result;
+
+wire [31:0] alu_src1   ;
+wire [31:0] alu_src2   ;
+wire [31:0] alu_result ;
+
+wire [32:0] mul_src1   ;
+wire [32:0] mul_src2   ;
+wire [65:0] mul_product;
+wire [31:0] mul_result ;
+
+wire [32:0] div_src1   ;
+wire [32:0] div_src2   ;
+wire [79:0] div_product;
+wire [31:0] div_result ;
+
+wire [31:0] op_result  ;
+
+wire [31:0] mem_result;
+
+/* answer
+ * bug：final_result未定义
+ */
+wire [31:0] final_result;
+
+
+reg [31:0] pc_reg;
+reg [31:0] fetch_pc;
+reg [31:0] fetch_buf_inst;
+reg [31:0] fetch_buf_pc;
+reg [31:0] if_id_inst;
+reg fetch_pending;
+reg fetch_buf_valid;
+reg if_id_valid;
+reg id_ex_is_mul;
+reg id_ex_is_div;
+
+wire fetch_fire;
+wire id_allowin;
+assign id_allowin = !if_id_valid || !stall;
+assign fetch_fire = !reset && !stall && !fetch_buf_valid;
+assign inst_sram_en    = fetch_fire;
+assign inst_sram_we    = 4'b0;
+assign inst_sram_addr  = pc;
+assign inst_sram_wdata = 32'b0;
+assign Inst            = if_id_inst;
+
+
+always @(posedge clk) begin
+    if (reset) begin
+        pc              <= 32'h1c000000;
+        fetch_pending   <= 1'b0;
+        if_id_valid     <= 1'b0;
+        fetch_buf_valid <= 1'b0;
+    end
+    else if (br_taken) begin
+        pc              <= br_target;
+        fetch_pending   <= 1'b0;
+        if_id_valid     <= 1'b0;
+        fetch_buf_valid <= 1'b0;
+    end
+    else begin
+        // 1. 发出新请求
+        fetch_pending <= fetch_fire;
+
+        if (fetch_fire) begin
+            fetch_pc <= pc;
+            pc       <= pc + 32'd4;
+        end
+
+        // 2. 接收上一拍请求的返回
+        if (id_allowin) begin
+            if (fetch_buf_valid) begin
+                if_id_inst      <= fetch_buf_inst;
+                pc_reg          <= fetch_buf_pc;
+                if_id_valid     <= 1'b1;
+                fetch_buf_valid <= 1'b0;
+            end
+            else if (fetch_pending) begin
+                if_id_inst  <= inst_sram_rdata;
+                pc_reg      <= fetch_pc;
+                if_id_valid <= 1'b1;
+            end
+            else begin
+                if_id_valid <= 1'b0;
+            end
+        end
+        else if (fetch_pending) begin
+            fetch_buf_inst  <= inst_sram_rdata;
+            fetch_buf_pc    <= fetch_pc;
+            fetch_buf_valid <= 1'b1;
+        end
+    end
+end
+
+
+assign op_31_26  = Inst[31:26];
+assign op_25_22  = Inst[25:22];
+assign op_21_20  = Inst[21:20];
+assign op_19_15  = Inst[19:15];
+
+assign rd   = Inst[ 4: 0];
+assign rj   = Inst[ 9: 5];
+assign rk   = Inst[14:10];
+
+assign i12  = Inst[21:10];
+assign i20  = Inst[24: 5];
+assign i16  = Inst[25:10];
+assign i26  = {Inst[ 9: 0], Inst[25:10]};
+
+decoder_6_64 u_dec0(.in(op_31_26 ), .out(op_31_26_d ));
+decoder_4_16 u_dec1(.in(op_25_22 ), .out(op_25_22_d ));
+decoder_2_4  u_dec2(.in(op_21_20 ), .out(op_21_20_d ));
+decoder_5_32 u_dec3(.in(op_19_15 ), .out(op_19_15_d ));
+
+assign inst_add_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h00];
+assign inst_sub_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h02];
+assign inst_slt    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h04];
+assign inst_sltu   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h05];
+assign inst_nor    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h08];
+assign inst_and    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h09];
+assign inst_or     = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0a];
+assign inst_xor    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0b];
+assign inst_slli_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h01];
+assign inst_srli_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h09];
+assign inst_srai_w = op_31_26_d[6'h00] & op_25_22_d[4'h1] & op_21_20_d[2'h0] & op_19_15_d[5'h11];
+assign inst_addi_w = op_31_26_d[6'h00] & op_25_22_d[4'ha];
+assign inst_ld_w   = op_31_26_d[6'h0a] & op_25_22_d[4'h2];
+assign inst_st_w   = op_31_26_d[6'h0a] & op_25_22_d[4'h6];
+assign inst_jirl   = op_31_26_d[6'h13];
+assign inst_b      = op_31_26_d[6'h14];
+assign inst_bl     = op_31_26_d[6'h15];
+assign inst_beq    = op_31_26_d[6'h16];
+assign inst_bne    = op_31_26_d[6'h17];
+assign inst_lu12i_w= op_31_26_d[6'h05] & ~Inst[25];
+assign inst_andi   = op_31_26_d[6'h00] & op_25_22_d[4'hd];
+assign inst_ori    = op_31_26_d[6'h00] & op_25_22_d[4'he];
+assign inst_xori   = op_31_26_d[6'h00] & op_25_22_d[4'hf];
+assign inst_slti   = op_31_26_d[6'h00] & op_25_22_d[4'h8];
+assign inst_sltui  = op_31_26_d[6'h00] & op_25_22_d[4'h9];
+assign inst_sll_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0e];
+assign inst_srl_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h0f];
+assign inst_sra_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h10];
+assign inst_pcaddu12i = op_31_26_d[6'h07] & ~Inst[25];
+assign inst_mul_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h18];
+assign inst_mulh_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h19];
+assign inst_mulh_wu = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h1] & op_19_15_d[5'h1a];
+assign inst_div_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h00];
+assign inst_mod_w  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h01];
+assign inst_div_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h02];
+assign inst_mod_wu  = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h2] & op_19_15_d[5'h03];
+assign inst_blt    = op_31_26_d[6'h18];
+assign inst_bge    = op_31_26_d[6'h19];
+assign inst_bltu   = op_31_26_d[6'h1a];
+assign inst_bgeu   = op_31_26_d[6'h1b];
+assign inst_ld_b   = op_31_26_d[6'h0a] & op_25_22_d[4'h0];
+assign inst_ld_h   = op_31_26_d[6'h0a] & op_25_22_d[4'h1];
+assign inst_ld_bu  = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
+assign inst_ld_hu  = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
+assign inst_st_b   = op_31_26_d[6'h0a] & op_25_22_d[4'h4];
+assign inst_st_h   = op_31_26_d[6'h0a] & op_25_22_d[4'h5]; 
+
+
+
+
+assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld | inst_st
+                    | inst_jirl | inst_bl | inst_pcaddu12i;
+assign alu_op[ 1] = inst_sub_w;
+assign alu_op[ 2] = inst_slt | inst_slti;
+assign alu_op[ 3] = inst_sltu | inst_sltui;
+assign alu_op[ 4] = inst_and | inst_andi;
+assign alu_op[ 5] = inst_nor;
+assign alu_op[ 6] = inst_or | inst_ori;
+assign alu_op[ 7] = inst_xor | inst_xori;
+assign alu_op[ 8] = inst_slli_w | inst_sll_w;
+assign alu_op[ 9] = inst_srli_w | inst_srl_w;
+assign alu_op[10] = inst_srai_w | inst_sra_w;
+assign alu_op[11] = inst_lu12i_w;
+assign is_mul     = inst_mul_w | inst_mulh_w | inst_mulh_wu;
+assign mul_op[ 0] = inst_mul_w;
+assign mul_op[ 1] = inst_mulh_w;
+assign mul_op[ 2] = inst_mulh_wu;
+assign is_div     = inst_div_w | inst_div_wu | inst_mod_w | inst_mod_wu;
+assign div_op[ 0] = inst_div_w;
+assign div_op[ 1] = inst_mod_w;
+assign div_op[ 2] = inst_div_wu;
+assign div_op[ 3] = inst_mod_wu;
+assign inst_cond_br = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+assign inst_st    = inst_st_b | inst_st_h | inst_st_w;
+assign inst_ld    = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
+
+
+
+assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
+assign need_ui12  =  inst_andi | inst_ori | inst_xori ;
+assign need_si12  =  inst_addi_w | inst_ld | inst_st | inst_slti | inst_sltui;
+assign need_si20  =  inst_lu12i_w | inst_pcaddu12i;
+assign need_si26  =  inst_b | inst_bl;
+assign src2_is_4  =  inst_jirl | inst_bl;
+
+assign imm = src2_is_4 ? 32'h4                      :
+             need_si20 ? {i20[19:0], 12'b0}         :
+             need_ui12 ? {20'b0, i12[11:0]}         :
+/*need_ui5 || need_si12*/{{20{i12[11]}}, i12[11:0]} ;
+
+assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
+                             {{14{i16[15]}}, i16[15:0], 2'b0} ;
+
+assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
+
+assign src_reg_is_rd = inst_cond_br | inst_st;
+
+assign src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
+
+assign src2_is_imm   = inst_slli_w |
+                       inst_srli_w |
+                       inst_srai_w |
+                       inst_addi_w |
+                       inst_ld     |
+                       inst_st     |
+                       inst_lu12i_w|
+                       inst_jirl   |
+                       inst_bl     |
+                       inst_andi   |
+                       inst_ori    |
+                       inst_xori   |
+                       inst_slti   |
+                       inst_sltui  |
+                       inst_pcaddu12i;
+
+//检测使用的寄存器个数
+assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl | inst_pcaddu12i);
+assign rf_r2_used =
+    inst_add_w | inst_sub_w | inst_slt | inst_sltu |
+    inst_and | inst_or | inst_nor | inst_xor |
+    inst_sll_w | inst_srl_w | inst_sra_w |
+    inst_cond_br | inst_st | is_mul | is_div;
+
+assign res_from_mem  = inst_ld;
+assign dst_is_r1     = inst_bl;
+/* answer
+ * bug：inst_bl需要写回通用寄存器堆
+ */
+assign gr_we = ~(inst_st | inst_cond_br | inst_b);
+assign dest          = dst_is_r1 ? 5'd1 : rd;
+
+assign rf_raddr1 = rj;
+assign rf_raddr2 = src_reg_is_rd ? rd :rk;
+regfile u_regfile(
+    .clk    (clk      ),
+    .raddr1 (rf_raddr1),
+    .rdata1 (rf_rdata1),
+    .raddr2 (rf_raddr2),
+    .rdata2 (rf_rdata2),
+    .we     (rf_we    ),
+    .waddr  (rf_waddr ),
+    .wdata  (rf_wdata )
+    );
+
+assign rj_value  = forward_ex_rj ? op_result:
+                    forward_mem_rj ? final_result:
+                    forward_wb_rj ? mem_wb_final_result : rf_rdata1;
+assign rkd_value = forward_ex_rkd ? op_result :
+                    forward_mem_rkd ? final_result:
+                    forward_wb_rkd ? mem_wb_final_result : rf_rdata2;
+
+wire rj_eq_rd;
+wire rj_l_rd;
+wire rj_ge_rd;
+wire rj_lu_rd;
+wire rj_geu_rd;
+assign rj_eq_rd = (rj_value == rkd_value);
+assign rj_lu_rd = (rj_value < rkd_value);
+// Signed ordering differs from unsigned ordering only when signs differ.
+assign rj_l_rd = (rj_value[31] ^ rkd_value[31])
+              ? rj_value[31]
+              : rj_lu_rd;
+assign rj_ge_rd  = ~rj_l_rd;
+assign rj_geu_rd = ~rj_lu_rd;
+assign br_taken = (   inst_beq  &&  rj_eq_rd
+                   || inst_bne  && !rj_eq_rd
+                   || inst_blt  &&  rj_l_rd
+                   || inst_bge  &&  rj_ge_rd
+                   || inst_bltu &&  rj_lu_rd
+                   || inst_bgeu &&  rj_geu_rd
+                   || inst_jirl
+                   || inst_bl
+                   || inst_b
+) && if_id_valid && !stall;
+assign br_target = (inst_cond_br | inst_bl | inst_b)
+                 ? (pc_reg + br_offs)
+                 : (rj_value + jirl_offs);
+
+assign alu_src1 = src1_is_pc  ? pc_reg[31:0] : rj_value;
+assign alu_src2 = src2_is_imm ? imm : rkd_value;
+assign mul_src1 = mul_op[1]?{rj_value[31],rj_value}:
+                    {1'b0,rj_value};
+assign mul_src2 = mul_op[1]?{rkd_value[31],rkd_value}:
+                    {1'b0,rkd_value};
+assign div_src1 = (div_op[0] | div_op[1])?{rj_value[31],rj_value}:
+                    {1'b0,rj_value};
+assign div_src2 = (div_op[0] | div_op[1])?{rkd_value[31],rkd_value}:
+                    {1'b0,rkd_value};
+
+reg [11:0] id_ex_alu_op;
+reg [31:0] id_ex_alu_src1;
+reg [31:0] id_ex_alu_src2;
+reg [2:0]  id_ex_mul_op;
+reg [32:0] id_ex_mul_src1;
+reg [32:0] id_ex_mul_src2;
+reg [3:0]  id_ex_div_op;
+reg [32:0] id_ex_div_src1;
+reg [32:0] id_ex_div_src2;
+
+reg [3:0]  id_ex_mem_we;
+reg [31:0] id_ex_rkd_value;
+reg id_ex_res_from_mem;
+reg id_ex_gr_we;
+reg [4:0] id_ex_dest;
+reg [31:0] id_ex_pc;
+reg id_ex_valid;
+wire div_start;
+wire div_done;
+wire div_wait;
+reg div_sent;
+wire [3:0] mem_we_loc;
+wire mem_signed;
+wire [3:0] mem_re_loc;
+assign mem_we_loc = inst_st_b?4'b0001:
+                inst_st_h?4'b0011:
+                inst_st_w?4'b1111:4'b0;
+assign mem_signed = inst_ld_b | inst_ld_h | inst_ld_w;
+assign mem_re_loc = (inst_ld_b|inst_ld_bu)?4'b0001:
+                    (inst_ld_h|inst_ld_hu)?4'b0011:
+                    inst_ld_w?4'b1111:4'b0000;
+
+reg id_ex_mem_signed;
+reg [3:0] id_ex_mem_re_loc;
+always @(posedge clk) begin
+    if (!div_wait)begin
+        id_ex_alu_op <= alu_op;
+        id_ex_alu_src1 <= alu_src1;
+        id_ex_alu_src2 <= alu_src2;
+        id_ex_mem_we <= mem_we_loc;
+        id_ex_rkd_value <= rkd_value;
+        id_ex_res_from_mem <= res_from_mem;
+        id_ex_mem_re_loc <= mem_re_loc;
+        id_ex_mem_signed <= mem_signed;
+        id_ex_gr_we <= gr_we;
+        id_ex_dest <= dest;
+        id_ex_pc <= pc_reg;
+        id_ex_mul_op <= mul_op;
+        id_ex_mul_src1 <= mul_src1;
+        id_ex_mul_src2 <= mul_src2;
+        id_ex_is_mul <= is_mul;
+        id_ex_div_op <= div_op;
+        id_ex_div_src1 <= div_src1;
+        id_ex_div_src2 <= div_src2;
+        id_ex_is_div <= is_div;
+    end
+    if (reset) begin
+        id_ex_valid <= 1'b0;
+        div_sent <= 1'b0;
+    end
+    else begin
+        if (div_start)begin
+                div_sent <= 1'b1;
+            end
+        else if (div_done)begin
+            div_sent <= 1'b0;
+        end
+        if (stall)begin
+            if (!div_wait)begin
+                id_ex_valid <= 1'b0;
+            end
+        end
+        else begin
+            id_ex_valid <= if_id_valid;
+        end
+    end
+end
+
+
+/* answer
+ * bug：alu_src1连接错误
+ */
+
+
+
+assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent;
+
+
+div_ip u_div_ip(
+    .aclk(clk),
+    .aresetn(~reset),
+    .s_axis_dividend_tvalid(div_start),
+    .s_axis_divisor_tvalid(div_start),
+    .s_axis_dividend_tdata({7'b0,id_ex_div_src1}),
+    .s_axis_divisor_tdata({7'b0,id_ex_div_src2}),
+    .m_axis_dout_tvalid(div_done),
+    .m_axis_dout_tdata(div_product)
+);
+
+assign div_wait = id_ex_valid && id_ex_is_div && !div_done;
+assign div_result = (id_ex_div_op[1] | id_ex_div_op[3]) ?
+                    div_product[31:0] : div_product[71:40];
+
+mul_ip u_mul_ip(
+    .A(id_ex_mul_src1),
+    .B(id_ex_mul_src2),
+    .P(mul_product)
+);
+assign mul_result = id_ex_mul_op[0]?mul_product[31:0]:mul_product[63:32];
+
+
+alu u_alu(
+    .alu_op     (id_ex_alu_op    ),
+    .alu_src1   (id_ex_alu_src1  ),
+    .alu_src2   (id_ex_alu_src2  ),
+    .alu_result (alu_result)
+    );
+//id与ex的阻塞
+assign stall_ex =
+    if_id_valid && id_ex_valid && id_ex_gr_we &&
+    (id_ex_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == id_ex_dest)) ||
+     (rf_r2_used && (rf_raddr2 == id_ex_dest)));
+
+assign forward_ex_rj = stall_ex && (rf_r1_used && (rf_raddr1 == id_ex_dest));
+assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
+assign op_result = id_ex_is_mul ? mul_result:
+                    id_ex_is_div ? div_result:alu_result;
+
+reg [31:0] ex_mem_op_result;
+reg ex_mem_signed;
+reg [3:0]  ex_mem_mem_re;
+reg ex_mem_res_from_mem;
+reg ex_mem_gr_we;
+reg [4:0] ex_mem_dest;
+reg [31:0] ex_mem_pc;
+reg ex_mem_valid;
+always @(posedge clk)begin
+    ex_mem_op_result <= op_result;
+    ex_mem_res_from_mem <= id_ex_res_from_mem;
+    ex_mem_gr_we <= id_ex_gr_we;
+    ex_mem_dest <= id_ex_dest;
+    ex_mem_pc <= id_ex_pc;
+    ex_mem_signed <= id_ex_mem_signed;
+    ex_mem_mem_re <= id_ex_mem_re_loc;
+    if (reset) begin
+        ex_mem_valid <= 1'b0;
+    end
+    else begin
+        if (!div_wait)begin
+            ex_mem_valid <= id_ex_valid;
+        end
+        else begin
+            ex_mem_valid <= 1'b0;
+        end
+    end
+end
+wire [7:0]  load_byte;
+wire [15:0] load_half;
+wire [31:0] load_byte_result;
+wire [31:0] load_half_result;
+
+assign load_byte =
+    (ex_mem_op_result[1:0] == 2'b00) ? data_sram_rdata[7:0]   :
+    (ex_mem_op_result[1:0] == 2'b01) ? data_sram_rdata[15:8]  :
+    (ex_mem_op_result[1:0] == 2'b10) ? data_sram_rdata[23:16] :
+                                      data_sram_rdata[31:24];
+
+// 自然对齐的半字：偏移为 0 或 2
+assign load_half = ex_mem_op_result[1]
+                 ? data_sram_rdata[31:16]
+                 : data_sram_rdata[15:0];
+
+assign data_sram_en    = 1'b1;
+assign data_sram_we    = id_ex_valid?(id_ex_mem_we << op_result[1:0]):4'b0;
+assign data_sram_addr  = op_result;
+assign data_sram_wdata = id_ex_rkd_value << {op_result[1:0],3'b000};
+
+
+assign load_byte_result = ex_mem_signed
+                        ? {{24{load_byte[7]}}, load_byte}
+                        : {24'b0, load_byte};
+
+assign load_half_result = ex_mem_signed
+                        ? {{16{load_half[15]}}, load_half}
+                        : {16'b0, load_half};
+
+assign mem_result =
+    (ex_mem_mem_re == 4'b0001) ? load_byte_result :
+    (ex_mem_mem_re == 4'b0011) ? load_half_result :
+    (ex_mem_mem_re == 4'b1111) ? data_sram_rdata  :
+                               32'b0;
+
+assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_op_result;
+//id与mem的阻塞
+assign stall_mem =
+    if_id_valid && ex_mem_valid && ex_mem_gr_we &&
+    (ex_mem_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == ex_mem_dest)) ||
+     (rf_r2_used && (rf_raddr2 == ex_mem_dest)));
+
+assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
+assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
+
+
+reg [4:0] mem_wb_dest;
+reg mem_wb_gr_we;
+reg [31:0] mem_wb_pc;
+reg mem_wb_valid;
+always @(posedge clk)begin
+    mem_wb_gr_we <= ex_mem_gr_we;
+    mem_wb_final_result <= final_result;
+    mem_wb_dest <= ex_mem_dest;
+    mem_wb_pc <= ex_mem_pc;
+    if (reset) begin
+        mem_wb_valid <= 1'b0;
+    end
+    else begin
+        mem_wb_valid <= ex_mem_valid;
+    end
+end
+
+assign rf_we    = mem_wb_gr_we && mem_wb_valid;
+assign rf_waddr = mem_wb_dest;
+assign rf_wdata = mem_wb_final_result;
+//id与wb的阻塞
+assign stall_wb =
+    if_id_valid && mem_wb_valid && mem_wb_gr_we &&
+    (mem_wb_dest != 5'd0) &&
+    ((rf_r1_used && (rf_raddr1 == mem_wb_dest)) ||
+     (rf_r2_used && (rf_raddr2 == mem_wb_dest)));
+
+assign forward_wb_rj = stall_wb && (rf_r1_used && (rf_raddr1 == mem_wb_dest));
+assign forward_wb_rkd = stall_wb && (rf_r2_used && (rf_raddr2 == mem_wb_dest));
+
+//总RAWstall
+assign stall = (stall_ex && id_ex_res_from_mem) | div_wait;
+// debug info generate
+/* answer
+ * bug：debug_wb_rf_we拼写错误
+ */
+assign debug_wb_pc       = mem_wb_pc;
+assign debug_wb_rf_we    = {4{rf_we}};
+assign debug_wb_rf_wnum  = mem_wb_dest;
+assign debug_wb_rf_wdata = mem_wb_final_result;
+
+endmodule
