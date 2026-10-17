@@ -45,6 +45,9 @@ wire [31:0] rkd_value;
 wire [31:0] imm;
 wire [31:0] br_offs;
 wire [31:0] jirl_offs;
+wire [31:0] br_rj_value;
+wire [31:0] br_rkd_value;
+
 
 wire [ 5:0] op_31_26;
 wire [ 3:0] op_25_22;
@@ -114,6 +117,25 @@ wire        inst_st_h;
 wire        inst_cond_br;
 wire        inst_st;
 wire        inst_ld;
+wire        inst_alu_rr;
+wire        inst_alu_ri;
+wire        inst_upper_imm;
+wire        inst_valid_decode;
+wire        br_load_wait;
+
+wire        id_allowin;
+wire        id_ready_go;
+
+wire        id_to_ex_valid;
+wire        ex_allowin;
+wire        ex_ready_go;
+
+wire        ex_to_mem_valid;
+wire        mem_allowin;
+wire        mem_ready_go;
+
+wire        mem_to_wb_valid;
+wire        wb_allowin;
 
 wire        need_ui5;
 wire        need_ui12;
@@ -142,6 +164,16 @@ wire forward_mem_rj;
 wire forward_mem_rkd;
 wire forward_wb_rj;
 wire forward_wb_rkd;
+wire rj_sel_ex_div;
+wire rj_sel_ex_alu;
+wire rj_sel_mem;
+wire rj_sel_wb;
+wire rj_sel_rf;
+wire rkd_sel_ex_div;
+wire rkd_sel_ex_alu;
+wire rkd_sel_mem;
+wire rkd_sel_wb;
+wire rkd_sel_rf;
 reg [31:0] mem_wb_final_result;
 
 wire [31:0] alu_src1   ;
@@ -160,7 +192,6 @@ wire [31:0] div_result ;
 
 wire [31:0] op_result  ;
 
-wire [31:0] mem_result;
 
 /* answer
  * bug：final_result未定义
@@ -180,64 +211,70 @@ reg id_ex_is_mul;
 reg id_ex_is_div;
 
 wire fetch_fire;
-wire id_allowin;
-assign id_allowin = !if_id_valid || !stall;
-assign fetch_fire = !reset && !stall && !fetch_buf_valid;
+
+assign fetch_fire = !reset && !stall;
 assign inst_sram_en    = fetch_fire;
 assign inst_sram_we    = 4'b0;
-assign inst_sram_addr  = pc;
+assign inst_sram_addr  = br_taken ? br_target:pc;
 assign inst_sram_wdata = 32'b0;
 assign Inst            = if_id_inst;
 
 
 always @(posedge clk) begin
     if (reset) begin
-        pc              <= 32'h1c000000;
-        fetch_pending   <= 1'b0;
-        if_id_valid     <= 1'b0;
-        fetch_buf_valid <= 1'b0;
-    end
-    else if (br_taken) begin
-        pc              <= br_target;
-        fetch_pending   <= 1'b0;
-        if_id_valid     <= 1'b0;
-        fetch_buf_valid <= 1'b0;
+        pc            <= 32'h1c000000;
+        fetch_pending <= 1'b0;
     end
     else begin
-        // 1. 发出新请求
         fetch_pending <= fetch_fire;
 
         if (fetch_fire) begin
-            fetch_pc <= pc;
-            pc       <= pc + 32'd4;
+            fetch_pc <= inst_sram_addr;
+            pc       <= inst_sram_addr + 32'd4;
         end
+    end
+end
 
-        // 2. 接收上一拍请求的返回
-        if (id_allowin) begin
-            if (fetch_buf_valid) begin
-                if_id_inst      <= fetch_buf_inst;
-                pc_reg          <= fetch_buf_pc;
-                if_id_valid     <= 1'b1;
-                fetch_buf_valid <= 1'b0;
-            end
-            else if (fetch_pending) begin
-                if_id_inst  <= inst_sram_rdata;
-                pc_reg      <= fetch_pc;
-                if_id_valid <= 1'b1;
-            end
-            else begin
-                if_id_valid <= 1'b0;
-            end
+always @(posedge clk) begin
+    if (reset || br_taken) begin
+        fetch_buf_valid <= 1'b0;
+    end
+    else if (id_allowin) begin
+        fetch_buf_valid <= 1'b0;
+    end
+    else if (fetch_pending) begin
+        fetch_buf_valid <= 1'b1;
+        fetch_buf_inst  <= inst_sram_rdata;
+        fetch_buf_pc    <= fetch_pc;
+    end
+end
+
+always @(posedge clk) begin
+    if (reset || br_taken) begin
+        if_id_valid <= 1'b0;
+    end
+    else if (id_allowin) begin
+        if_id_valid <= fetch_buf_valid || fetch_pending;
+
+        if (fetch_buf_valid) begin
+            if_id_inst <= fetch_buf_inst;
+            pc_reg     <= fetch_buf_pc;
         end
         else if (fetch_pending) begin
-            fetch_buf_inst  <= inst_sram_rdata;
-            fetch_buf_pc    <= fetch_pc;
-            fetch_buf_valid <= 1'b1;
+            if_id_inst <= inst_sram_rdata;
+            pc_reg     <= fetch_pc;
         end
     end
 end
 
 
+reg id_ex_res_from_mem;
+reg ex_mem_res_from_mem;
+reg [31:0] ex_mem_op_result;
+assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul)) && !br_load_wait;
+assign id_to_ex_valid = if_id_valid && id_ready_go;
+
+assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
 assign op_31_26  = Inst[31:26];
 assign op_25_22  = Inst[25:22];
 assign op_21_20  = Inst[21:20];
@@ -332,6 +369,23 @@ assign div_op[ 3] = inst_mod_wu;
 assign inst_cond_br = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
 assign inst_st    = inst_st_b | inst_st_h | inst_st_w;
 assign inst_ld    = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
+assign inst_alu_rr =
+    inst_add_w | inst_sub_w | inst_slt | inst_sltu |
+    inst_nor   | inst_and   | inst_or  | inst_xor  |
+    inst_sll_w | inst_srl_w | inst_sra_w;
+
+assign inst_alu_ri =
+    inst_addi_w | inst_slti   | inst_sltui |
+    inst_andi   | inst_ori    | inst_xori  |
+    inst_slli_w | inst_srli_w | inst_srai_w;
+
+assign inst_upper_imm = inst_lu12i_w | inst_pcaddu12i;
+
+assign inst_valid_decode =
+    inst_alu_rr | inst_alu_ri | inst_upper_imm |
+    is_mul | is_div |
+    inst_ld | inst_st |
+    inst_cond_br | inst_jirl | inst_b | inst_bl;
 
 
 
@@ -373,19 +427,25 @@ assign src2_is_imm   = inst_slli_w |
                        inst_pcaddu12i;
 
 //检测使用的寄存器个数
-assign rf_r1_used = !(inst_lu12i_w | inst_b | inst_bl | inst_pcaddu12i);
+assign rf_r1_used =
+    inst_alu_rr | inst_alu_ri |
+    is_mul | is_div |
+    inst_ld | inst_st |
+    inst_cond_br | inst_jirl;
+
 assign rf_r2_used =
-    inst_add_w | inst_sub_w | inst_slt | inst_sltu |
-    inst_and | inst_or | inst_nor | inst_xor |
-    inst_sll_w | inst_srl_w | inst_sra_w |
-    inst_cond_br | inst_st | is_mul | is_div;
+    inst_alu_rr |
+    is_mul | is_div |
+    inst_cond_br | inst_st;
 
 assign res_from_mem  = inst_ld;
 assign dst_is_r1     = inst_bl;
 /* answer
  * bug：inst_bl需要写回通用寄存器堆
  */
-assign gr_we = ~(inst_st | inst_cond_br | inst_b);
+assign gr_we = inst_alu_rr | inst_alu_ri | inst_upper_imm |
+                is_mul | is_div |
+                inst_ld | inst_jirl | inst_bl;
 assign dest          = dst_is_r1 ? 5'd1 : rd;
 
 assign rf_raddr1 = rj;
@@ -401,23 +461,81 @@ regfile u_regfile(
     .wdata  (rf_wdata )
     );
 
-assign rj_value  = forward_ex_rj ? op_result:
-                    forward_mem_rj ? final_result:
-                    forward_wb_rj ? mem_wb_final_result : rf_rdata1;
-assign rkd_value = forward_ex_rkd ? op_result :
-                    forward_mem_rkd ? final_result:
-                    forward_wb_rkd ? mem_wb_final_result : rf_rdata2;
+// Resolve forwarding priority before selecting the data.
+assign br_load_wait =
+    (inst_cond_br || inst_jirl) && ex_mem_res_from_mem &&
+    ((forward_mem_rj  && !forward_ex_rj) ||
+     (forward_mem_rkd && !forward_ex_rkd));
+assign rj_sel_ex_div =
+    forward_ex_rj && id_ex_is_div;
+assign rj_sel_ex_alu =
+    forward_ex_rj && !id_ex_is_div && !id_ex_is_mul;
+assign rj_sel_mem =
+    !rj_sel_ex_div && !rj_sel_ex_alu &&
+    forward_mem_rj;
+assign rj_sel_wb =
+    !rj_sel_ex_div && !rj_sel_ex_alu &&
+    !forward_mem_rj && forward_wb_rj;
+assign rj_sel_rf =
+    !rj_sel_ex_div && !rj_sel_ex_alu &&
+    !forward_mem_rj && !forward_wb_rj;
+
+assign rj_value =
+    ({32{rj_sel_ex_div}} & div_result)
+  | ({32{rj_sel_ex_alu}} & alu_result)
+  | ({32{rj_sel_mem}}    & final_result)
+  | ({32{rj_sel_wb}}     & mem_wb_final_result)
+  | ({32{rj_sel_rf}}     & rf_rdata1);
+
+// Resolve forwarding priority before selecting the data.
+assign rkd_sel_ex_div =
+    forward_ex_rkd && id_ex_is_div;
+assign rkd_sel_ex_alu =
+    forward_ex_rkd && !id_ex_is_div && !id_ex_is_mul;
+assign rkd_sel_mem =
+    !rkd_sel_ex_div && !rkd_sel_ex_alu &&
+    forward_mem_rkd;
+assign rkd_sel_wb =
+    !rkd_sel_ex_div && !rkd_sel_ex_alu &&
+    !forward_mem_rkd && forward_wb_rkd;
+assign rkd_sel_rf =
+    !rkd_sel_ex_div && !rkd_sel_ex_alu &&
+    !forward_mem_rkd && !forward_wb_rkd;
+
+assign rkd_value =
+    ({32{rkd_sel_ex_div}} & div_result)
+  | ({32{rkd_sel_ex_alu}} & alu_result)
+  | ({32{rkd_sel_mem}}    & final_result)
+  | ({32{rkd_sel_wb}}     & mem_wb_final_result)
+  | ({32{rkd_sel_rf}}     & rf_rdata2);
+
+assign br_rj_value =
+    ({32{rj_sel_ex_div}} & div_result)
+  | ({32{rj_sel_ex_alu}} & alu_result)
+  | ({32{rj_sel_mem && !ex_mem_res_from_mem}}
+        & ex_mem_op_result)
+  | ({32{rj_sel_wb}} & mem_wb_final_result)
+  | ({32{rj_sel_rf}} & rf_rdata1);
+
+assign br_rkd_value =
+    ({32{rkd_sel_ex_div}} & div_result)
+  | ({32{rkd_sel_ex_alu}} & alu_result)
+  | ({32{rkd_sel_mem && !ex_mem_res_from_mem}}
+        & ex_mem_op_result)
+  | ({32{rkd_sel_wb}} & mem_wb_final_result)
+  | ({32{rkd_sel_rf}} & rf_rdata2);
+
 
 wire rj_eq_rd;
 wire rj_l_rd;
 wire rj_ge_rd;
 wire rj_lu_rd;
 wire rj_geu_rd;
-assign rj_eq_rd = (rj_value == rkd_value);
-assign rj_lu_rd = (rj_value < rkd_value);
+assign rj_eq_rd = (br_rj_value == br_rkd_value);
+assign rj_lu_rd = (br_rj_value < br_rkd_value);
 // Signed ordering differs from unsigned ordering only when signs differ.
-assign rj_l_rd = (rj_value[31] ^ rkd_value[31])
-              ? rj_value[31]
+assign rj_l_rd = (br_rj_value[31] ^ br_rkd_value[31])
+              ? br_rj_value[31]
               : rj_lu_rd;
 assign rj_ge_rd  = ~rj_l_rd;
 assign rj_geu_rd = ~rj_lu_rd;
@@ -430,10 +548,10 @@ assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-) && if_id_valid && !stall;
+) && id_to_ex_valid && ex_allowin;
 assign br_target = (inst_cond_br | inst_bl | inst_b)
                  ? (pc_reg + br_offs)
-                 : (rj_value + jirl_offs);
+                 : (br_rj_value + jirl_offs);
 
 assign alu_src1 = src1_is_pc  ? pc_reg[31:0] : rj_value;
 assign alu_src2 = src2_is_imm ? imm : rkd_value;
@@ -458,7 +576,6 @@ reg [32:0] id_ex_div_src2;
 
 reg [3:0]  id_ex_mem_we;
 reg [31:0] id_ex_rkd_value;
-reg id_ex_res_from_mem;
 reg id_ex_gr_we;
 reg [4:0] id_ex_dest;
 reg [31:0] id_ex_pc;
@@ -481,7 +598,7 @@ assign mem_re_loc = (inst_ld_b|inst_ld_bu)?4'b0001:
 reg id_ex_mem_signed;
 reg [3:0] id_ex_mem_re_loc;
 always @(posedge clk) begin
-    if (!div_wait)begin
+    if (id_to_ex_valid && ex_allowin)begin
         id_ex_alu_op <= alu_op;
         id_ex_alu_src1 <= alu_src1;
         id_ex_alu_src2 <= alu_src2;
@@ -513,13 +630,8 @@ always @(posedge clk) begin
         else if (div_done)begin
             div_sent <= 1'b0;
         end
-        if (stall)begin
-            if (!div_wait)begin
-                id_ex_valid <= 1'b0;
-            end
-        end
-        else begin
-            id_ex_valid <= if_id_valid;
+        if (ex_allowin)begin
+            id_ex_valid <= id_to_ex_valid;
         end
     end
 end
@@ -529,7 +641,8 @@ end
  * bug：alu_src1连接错误
  */
 
-
+assign ex_ready_go = !div_wait;
+assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 
 assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent;
 
@@ -575,34 +688,32 @@ assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
 assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
-reg [31:0] ex_mem_op_result;
+assign ex_to_mem_valid = id_ex_valid && ex_ready_go;
 reg ex_mem_signed;
 reg [3:0]  ex_mem_mem_re;
-reg ex_mem_res_from_mem;
 reg ex_mem_gr_we;
 reg [4:0] ex_mem_dest;
 reg [31:0] ex_mem_pc;
 reg ex_mem_valid;
 always @(posedge clk)begin
-    ex_mem_op_result <= op_result;
-    ex_mem_res_from_mem <= id_ex_res_from_mem;
-    ex_mem_gr_we <= id_ex_gr_we;
-    ex_mem_dest <= id_ex_dest;
-    ex_mem_pc <= id_ex_pc;
-    ex_mem_signed <= id_ex_mem_signed;
-    ex_mem_mem_re <= id_ex_mem_re_loc;
     if (reset) begin
         ex_mem_valid <= 1'b0;
     end
-    else begin
-        if (!div_wait)begin
-            ex_mem_valid <= id_ex_valid;
-        end
-        else begin
-            ex_mem_valid <= 1'b0;
-        end
+    else if (mem_allowin)begin
+        ex_mem_valid <= ex_to_mem_valid;
+    end
+    if (ex_to_mem_valid && mem_allowin)begin
+        ex_mem_op_result <= op_result;
+        ex_mem_res_from_mem <= id_ex_res_from_mem;
+        ex_mem_gr_we <= id_ex_gr_we;
+        ex_mem_dest <= id_ex_dest;
+        ex_mem_pc <= id_ex_pc;
+        ex_mem_signed <= id_ex_mem_signed;
+        ex_mem_mem_re <= id_ex_mem_re_loc;
     end
 end
+
+assign mem_allowin = !ex_mem_valid||(mem_ready_go && wb_allowin);
 wire [7:0]  load_byte;
 wire [15:0] load_half;
 wire [31:0] load_byte_result;
@@ -622,7 +733,10 @@ assign load_half = ex_mem_op_result[1]
 assign data_sram_en    = 1'b1;
 assign data_sram_we    = id_ex_valid?(id_ex_mem_we << op_result[1:0]):4'b0;
 assign data_sram_addr  = op_result;
-assign data_sram_wdata = id_ex_rkd_value << {op_result[1:0],3'b000};
+// Replicate store data; byte write enables select the addressed lanes.
+assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
+                         (id_ex_mem_we == 4'b0011) ? {2{id_ex_rkd_value[15:0]}} :
+                                                   id_ex_rkd_value;
 
 
 assign load_byte_result = ex_mem_signed
@@ -633,13 +747,15 @@ assign load_half_result = ex_mem_signed
                         ? {{16{load_half[15]}}, load_half}
                         : {16'b0, load_half};
 
-assign mem_result =
-    (ex_mem_mem_re == 4'b0001) ? load_byte_result :
-    (ex_mem_mem_re == 4'b0011) ? load_half_result :
-    (ex_mem_mem_re == 4'b1111) ? data_sram_rdata  :
-                               32'b0;
-
-assign final_result = ex_mem_res_from_mem ? mem_result : ex_mem_op_result;
+assign final_result =
+    ({32{!ex_mem_res_from_mem}}
+        & ex_mem_op_result)
+  | ({32{ex_mem_res_from_mem && (ex_mem_mem_re == 4'b0001)}}
+        & load_byte_result)
+  | ({32{ex_mem_res_from_mem && (ex_mem_mem_re == 4'b0011)}}
+        & load_half_result)
+  | ({32{ex_mem_res_from_mem && (ex_mem_mem_re == 4'b1111)}}
+        & data_sram_rdata);
 //id与mem的阻塞
 assign stall_mem =
     if_id_valid && ex_mem_valid && ex_mem_gr_we &&
@@ -649,25 +765,29 @@ assign stall_mem =
 
 assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
 assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
-
+assign mem_ready_go = 1'b1;
+assign mem_to_wb_valid = ex_mem_valid && mem_ready_go;
 
 reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
 reg [31:0] mem_wb_pc;
 reg mem_wb_valid;
 always @(posedge clk)begin
-    mem_wb_gr_we <= ex_mem_gr_we;
-    mem_wb_final_result <= final_result;
-    mem_wb_dest <= ex_mem_dest;
-    mem_wb_pc <= ex_mem_pc;
     if (reset) begin
         mem_wb_valid <= 1'b0;
     end
-    else begin
-        mem_wb_valid <= ex_mem_valid;
+    else if (wb_allowin)begin
+        mem_wb_valid <= mem_to_wb_valid;
+    end
+    if (mem_to_wb_valid && wb_allowin)begin
+        mem_wb_gr_we <= ex_mem_gr_we;
+        mem_wb_final_result <= final_result;
+        mem_wb_dest <= ex_mem_dest;
+        mem_wb_pc <= ex_mem_pc;
     end
 end
 
+assign wb_allowin = 1'b1;
 assign rf_we    = mem_wb_gr_we && mem_wb_valid;
 assign rf_waddr = mem_wb_dest;
 assign rf_wdata = mem_wb_final_result;
@@ -682,7 +802,7 @@ assign forward_wb_rj = stall_wb && (rf_r1_used && (rf_raddr1 == mem_wb_dest));
 assign forward_wb_rkd = stall_wb && (rf_r2_used && (rf_raddr2 == mem_wb_dest));
 
 //总RAWstall
-assign stall = (stall_ex && id_ex_res_from_mem) | div_wait;
+assign stall = !id_ready_go || !ex_allowin;
 // debug info generate
 /* answer
  * bug：debug_wb_rf_we拼写错误
