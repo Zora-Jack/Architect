@@ -122,6 +122,24 @@ wire        inst_alu_ri;
 wire        inst_upper_imm;
 wire        inst_valid_decode;
 wire        br_load_wait;
+wire        inst_csrrd;
+wire        inst_csrwr;
+wire        inst_csrxchg;
+wire        inst_syscall;
+wire        inst_ertn;
+wire        inst_csr;
+wire [13:0] id_csr_num;
+wire        id_csr_we;
+wire [31:0] id_csr_wmask;
+wire [31:0] id_csr_wvalue;
+wire [31:0] csr_rvalue;
+wire        wb_csr_we;
+wire        wb_ex;
+wire        ertn_flush;
+wire [31:0] wb_result;
+wire        csr_result_wait;
+wire [31:0] ex_entry;
+wire [31:0] ertn_entry;
 
 wire        id_allowin;
 wire        id_ready_go;
@@ -271,7 +289,7 @@ end
 reg id_ex_res_from_mem;
 reg ex_mem_res_from_mem;
 reg [31:0] ex_mem_op_result;
-assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul)) && !br_load_wait;
+assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul)) && !br_load_wait && !csr_result_wait;
 assign id_to_ex_valid = if_id_valid && id_ready_go;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -279,6 +297,10 @@ assign op_31_26  = Inst[31:26];
 assign op_25_22  = Inst[25:22];
 assign op_21_20  = Inst[21:20];
 assign op_19_15  = Inst[19:15];
+assign id_csr_num   = Inst[23:10];
+assign id_csr_we = inst_csrwr || inst_csrxchg;
+assign id_csr_wmask = {32{inst_csrwr}}|({32{inst_csrxchg}} & rj_value);
+assign id_csr_wvalue = rkd_value;
 
 assign rd   = Inst[ 4: 0];
 assign rj   = Inst[ 9: 5];
@@ -340,8 +362,12 @@ assign inst_ld_bu  = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
 assign inst_ld_hu  = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
 assign inst_st_b   = op_31_26_d[6'h0a] & op_25_22_d[4'h4];
 assign inst_st_h   = op_31_26_d[6'h0a] & op_25_22_d[4'h5]; 
-
-
+assign inst_csr    = (Inst[31:24]==8'h04);
+assign inst_csrrd  = inst_csr && (rj==5'b0);
+assign inst_csrwr  = inst_csr && (rj==5'b1);
+assign inst_csrxchg = inst_csr && (rj!=5'b0 && rj!=5'b1);
+assign inst_syscall = Inst[31:15]==17'h00056;
+assign inst_ertn   = Inst==32'h06483800;
 
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld | inst_st
@@ -385,7 +411,8 @@ assign inst_valid_decode =
     inst_alu_rr | inst_alu_ri | inst_upper_imm |
     is_mul | is_div |
     inst_ld | inst_st |
-    inst_cond_br | inst_jirl | inst_b | inst_bl;
+    inst_cond_br | inst_jirl | inst_b | inst_bl|
+    inst_csr | inst_syscall | inst_ertn;
 
 
 
@@ -406,7 +433,7 @@ assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
 
 assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
 
-assign src_reg_is_rd = inst_cond_br | inst_st;
+assign src_reg_is_rd = inst_cond_br | inst_st | inst_csrwr | inst_csrxchg;
 
 assign src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
 
@@ -431,12 +458,14 @@ assign rf_r1_used =
     inst_alu_rr | inst_alu_ri |
     is_mul | is_div |
     inst_ld | inst_st |
-    inst_cond_br | inst_jirl;
+    inst_cond_br | inst_jirl |
+    inst_csrxchg;
 
 assign rf_r2_used =
     inst_alu_rr |
     is_mul | is_div |
-    inst_cond_br | inst_st;
+    inst_cond_br | inst_st|
+    inst_csrwr | inst_csrxchg;
 
 assign res_from_mem  = inst_ld;
 assign dst_is_r1     = inst_bl;
@@ -445,7 +474,7 @@ assign dst_is_r1     = inst_bl;
  */
 assign gr_we = inst_alu_rr | inst_alu_ri | inst_upper_imm |
                 is_mul | is_div |
-                inst_ld | inst_jirl | inst_bl;
+                inst_ld | inst_jirl | inst_bl | inst_csr;
 assign dest          = dst_is_r1 ? 5'd1 : rd;
 
 assign rf_raddr1 = rj;
@@ -484,7 +513,7 @@ assign rj_value =
     ({32{rj_sel_ex_div}} & div_result)
   | ({32{rj_sel_ex_alu}} & alu_result)
   | ({32{rj_sel_mem}}    & final_result)
-  | ({32{rj_sel_wb}}     & mem_wb_final_result)
+  | ({32{rj_sel_wb}}     & wb_result)
   | ({32{rj_sel_rf}}     & rf_rdata1);
 
 // Resolve forwarding priority before selecting the data.
@@ -506,7 +535,7 @@ assign rkd_value =
     ({32{rkd_sel_ex_div}} & div_result)
   | ({32{rkd_sel_ex_alu}} & alu_result)
   | ({32{rkd_sel_mem}}    & final_result)
-  | ({32{rkd_sel_wb}}     & mem_wb_final_result)
+  | ({32{rkd_sel_wb}}     & wb_result)
   | ({32{rkd_sel_rf}}     & rf_rdata2);
 
 assign br_rj_value =
@@ -514,7 +543,7 @@ assign br_rj_value =
   | ({32{rj_sel_ex_alu}} & alu_result)
   | ({32{rj_sel_mem && !ex_mem_res_from_mem}}
         & ex_mem_op_result)
-  | ({32{rj_sel_wb}} & mem_wb_final_result)
+  | ({32{rj_sel_wb}} & wb_result)
   | ({32{rj_sel_rf}} & rf_rdata1);
 
 assign br_rkd_value =
@@ -522,7 +551,7 @@ assign br_rkd_value =
   | ({32{rkd_sel_ex_alu}} & alu_result)
   | ({32{rkd_sel_mem && !ex_mem_res_from_mem}}
         & ex_mem_op_result)
-  | ({32{rkd_sel_wb}} & mem_wb_final_result)
+  | ({32{rkd_sel_wb}} & wb_result)
   | ({32{rkd_sel_rf}} & rf_rdata2);
 
 
@@ -580,6 +609,15 @@ reg id_ex_gr_we;
 reg [4:0] id_ex_dest;
 reg [31:0] id_ex_pc;
 reg id_ex_valid;
+
+reg        id_ex_is_csr;
+reg        id_ex_csr_we;
+reg [13:0] id_ex_csr_num;
+reg [31:0] id_ex_csr_wmask;
+reg [31:0] id_ex_csr_wvalue;
+reg        id_ex_syscall;
+reg        id_ex_ertn;
+
 wire div_start;
 wire div_done;
 wire div_wait;
@@ -599,6 +637,13 @@ reg id_ex_mem_signed;
 reg [3:0] id_ex_mem_re_loc;
 always @(posedge clk) begin
     if (id_to_ex_valid && ex_allowin)begin
+        id_ex_is_csr <= inst_csr;
+        id_ex_csr_we <= id_csr_we;
+        id_ex_csr_num <= id_csr_num;
+        id_ex_csr_wmask <= id_csr_wmask;
+        id_ex_csr_wvalue <= id_csr_wvalue;
+        id_ex_syscall <= inst_syscall;
+        id_ex_ertn <= inst_ertn;
         id_ex_alu_op <= alu_op;
         id_ex_alu_src1 <= alu_src1;
         id_ex_alu_src2 <= alu_src2;
@@ -695,6 +740,13 @@ reg ex_mem_gr_we;
 reg [4:0] ex_mem_dest;
 reg [31:0] ex_mem_pc;
 reg ex_mem_valid;
+reg        ex_mem_is_csr;
+reg        ex_mem_csr_we;
+reg [13:0] ex_mem_csr_num;
+reg [31:0] ex_mem_csr_wmask;
+reg [31:0] ex_mem_csr_wvalue;
+reg        ex_mem_syscall;
+reg        ex_mem_ertn;
 always @(posedge clk)begin
     if (reset) begin
         ex_mem_valid <= 1'b0;
@@ -703,6 +755,13 @@ always @(posedge clk)begin
         ex_mem_valid <= ex_to_mem_valid;
     end
     if (ex_to_mem_valid && mem_allowin)begin
+        ex_mem_is_csr <= id_ex_is_csr;
+        ex_mem_csr_we <= id_ex_csr_we;
+        ex_mem_csr_num <= id_ex_csr_num;
+        ex_mem_csr_wmask <= id_ex_csr_wmask;
+        ex_mem_csr_wvalue <= id_ex_csr_wvalue;
+        ex_mem_syscall <= id_ex_syscall;
+        ex_mem_ertn <= id_ex_ertn;
         ex_mem_op_result <= op_result;
         ex_mem_res_from_mem <= id_ex_res_from_mem;
         ex_mem_gr_we <= id_ex_gr_we;
@@ -772,6 +831,13 @@ reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
 reg [31:0] mem_wb_pc;
 reg mem_wb_valid;
+reg        mem_wb_is_csr;
+reg        mem_wb_csr_we;
+reg [13:0] mem_wb_csr_num;
+reg [31:0] mem_wb_csr_wmask;
+reg [31:0] mem_wb_csr_wvalue;
+reg        mem_wb_syscall;
+reg        mem_wb_ertn;
 always @(posedge clk)begin
     if (reset) begin
         mem_wb_valid <= 1'b0;
@@ -780,6 +846,13 @@ always @(posedge clk)begin
         mem_wb_valid <= mem_to_wb_valid;
     end
     if (mem_to_wb_valid && wb_allowin)begin
+        mem_wb_is_csr <= ex_mem_is_csr;
+        mem_wb_csr_we <= ex_mem_csr_we;
+        mem_wb_csr_num <= ex_mem_csr_num;
+        mem_wb_csr_wmask <= ex_mem_csr_wmask;
+        mem_wb_csr_wvalue <= ex_mem_csr_wvalue;
+        mem_wb_syscall <= ex_mem_syscall;
+        mem_wb_ertn <= ex_mem_ertn;
         mem_wb_gr_we <= ex_mem_gr_we;
         mem_wb_final_result <= final_result;
         mem_wb_dest <= ex_mem_dest;
@@ -790,7 +863,7 @@ end
 assign wb_allowin = 1'b1;
 assign rf_we    = mem_wb_gr_we && mem_wb_valid;
 assign rf_waddr = mem_wb_dest;
-assign rf_wdata = mem_wb_final_result;
+assign rf_wdata = wb_result;
 //id与wb的阻塞
 assign stall_wb =
     if_id_valid && mem_wb_valid && mem_wb_gr_we &&
@@ -807,9 +880,32 @@ assign stall = !id_ready_go || !ex_allowin;
 /* answer
  * bug：debug_wb_rf_we拼写错误
  */
+assign wb_csr_we = !reset && mem_wb_valid && mem_wb_is_csr && mem_wb_csr_we;
+assign wb_ex     = !reset && mem_wb_valid && mem_wb_syscall;
+assign ertn_flush= !reset && mem_wb_valid && mem_wb_ertn;
+
+csr u_csr(
+    .clk(clk),
+    .reset(reset),
+    .csr_num(mem_wb_csr_num),
+    .csr_wmask(mem_wb_csr_wmask),
+    .csr_wvalue(mem_wb_csr_wvalue),
+    .csr_rvalue(csr_rvalue),
+    .csr_we(wb_csr_we),
+    .wb_ecode(6'h0b),
+    .wb_esubcode(9'b0),
+    .wb_pc(mem_wb_pc),
+    .wb_ex(wb_ex),
+    .ex_entry(ex_entry),
+    .ertn_entry(ertn_entry),
+    .ertn_flush(ertn_flush)
+);
+
+assign wb_result = mem_wb_is_csr ? csr_rvalue : mem_wb_final_result;
+assign csr_result_wait = (stall_ex && id_ex_is_csr) | (stall_mem && ex_mem_is_csr);
 assign debug_wb_pc       = mem_wb_pc;
 assign debug_wb_rf_we    = {4{rf_we}};
 assign debug_wb_rf_wnum  = mem_wb_dest;
-assign debug_wb_rf_wdata = mem_wb_final_result;
+assign debug_wb_rf_wdata = wb_result;
 
 endmodule
