@@ -1,0 +1,2 @@
+# Keep all text files in Unix format for Linux and WSL builds.
+* text=auto eol=lf
