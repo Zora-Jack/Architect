@@ -696,8 +696,8 @@ end
 
 assign ex_ready_go = !div_wait;
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
-
-assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent && !pipeline_flush;
+//提前取消会被异常冲刷的除法
+assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent && !pipeline_flush && !mem_redirect_pending;
 
 
 div_ip u_div_ip(
