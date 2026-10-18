@@ -140,6 +140,10 @@ wire [31:0] wb_result;
 wire        csr_result_wait;
 wire [31:0] ex_entry;
 wire [31:0] ertn_entry;
+wire        pipeline_flush;
+wire [31:0] redirect_pc;
+wire        mem_redirect_pending;
+wire        ex_store_allowed;
 
 wire        id_allowin;
 wire        id_ready_go;
@@ -230,7 +234,7 @@ reg id_ex_is_div;
 
 wire fetch_fire;
 
-assign fetch_fire = !reset && !stall;
+assign fetch_fire = !reset && !stall && !pipeline_flush;
 assign inst_sram_en    = fetch_fire;
 assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = br_taken ? br_target:pc;
@@ -241,6 +245,10 @@ assign Inst            = if_id_inst;
 always @(posedge clk) begin
     if (reset) begin
         pc            <= 32'h1c000000;
+        fetch_pending <= 1'b0;
+    end
+    else if (pipeline_flush)begin
+        pc            <= redirect_pc;
         fetch_pending <= 1'b0;
     end
     else begin
@@ -254,7 +262,7 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (reset || br_taken) begin
+    if (reset || br_taken || pipeline_flush) begin
         fetch_buf_valid <= 1'b0;
     end
     else if (id_allowin) begin
@@ -268,7 +276,7 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (reset || br_taken) begin
+    if (reset || br_taken || pipeline_flush) begin
         if_id_valid <= 1'b0;
     end
     else if (id_allowin) begin
@@ -290,7 +298,7 @@ reg id_ex_res_from_mem;
 reg ex_mem_res_from_mem;
 reg [31:0] ex_mem_op_result;
 assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul)) && !br_load_wait && !csr_result_wait;
-assign id_to_ex_valid = if_id_valid && id_ready_go;
+assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
 assign op_31_26  = Inst[31:26];
@@ -664,7 +672,7 @@ always @(posedge clk) begin
         id_ex_div_src2 <= div_src2;
         id_ex_is_div <= is_div;
     end
-    if (reset) begin
+    if (reset || pipeline_flush) begin
         id_ex_valid <= 1'b0;
         div_sent <= 1'b0;
     end
@@ -689,7 +697,7 @@ end
 assign ex_ready_go = !div_wait;
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 
-assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent;
+assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent && !pipeline_flush;
 
 
 div_ip u_div_ip(
@@ -733,7 +741,7 @@ assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
 assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
-assign ex_to_mem_valid = id_ex_valid && ex_ready_go;
+assign ex_to_mem_valid = id_ex_valid && ex_ready_go && !pipeline_flush;
 reg ex_mem_signed;
 reg [3:0]  ex_mem_mem_re;
 reg ex_mem_gr_we;
@@ -748,7 +756,7 @@ reg [31:0] ex_mem_csr_wvalue;
 reg        ex_mem_syscall;
 reg        ex_mem_ertn;
 always @(posedge clk)begin
-    if (reset) begin
+    if (reset || pipeline_flush) begin
         ex_mem_valid <= 1'b0;
     end
     else if (mem_allowin)begin
@@ -773,6 +781,8 @@ always @(posedge clk)begin
 end
 
 assign mem_allowin = !ex_mem_valid||(mem_ready_go && wb_allowin);
+assign ex_store_allowed = !reset && id_ex_valid && !id_ex_syscall
+                           && !id_ex_ertn && !mem_redirect_pending && !pipeline_flush;
 wire [7:0]  load_byte;
 wire [15:0] load_half;
 wire [31:0] load_byte_result;
@@ -790,7 +800,7 @@ assign load_half = ex_mem_op_result[1]
                  : data_sram_rdata[15:0];
 
 assign data_sram_en    = 1'b1;
-assign data_sram_we    = id_ex_valid?(id_ex_mem_we << op_result[1:0]):4'b0;
+assign data_sram_we    = ex_store_allowed?(id_ex_mem_we << op_result[1:0]):4'b0;
 assign data_sram_addr  = op_result;
 // Replicate store data; byte write enables select the addressed lanes.
 assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
@@ -825,7 +835,8 @@ assign stall_mem =
 assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
 assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
 assign mem_ready_go = 1'b1;
-assign mem_to_wb_valid = ex_mem_valid && mem_ready_go;
+assign mem_to_wb_valid = ex_mem_valid && mem_ready_go && !pipeline_flush;
+assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn||ex_mem_syscall);
 
 reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
@@ -839,7 +850,7 @@ reg [31:0] mem_wb_csr_wvalue;
 reg        mem_wb_syscall;
 reg        mem_wb_ertn;
 always @(posedge clk)begin
-    if (reset) begin
+    if (reset || pipeline_flush) begin
         mem_wb_valid <= 1'b0;
     end
     else if (wb_allowin)begin
@@ -883,6 +894,8 @@ assign stall = !id_ready_go || !ex_allowin;
 assign wb_csr_we = !reset && mem_wb_valid && mem_wb_is_csr && mem_wb_csr_we;
 assign wb_ex     = !reset && mem_wb_valid && mem_wb_syscall;
 assign ertn_flush= !reset && mem_wb_valid && mem_wb_ertn;
+assign pipeline_flush = wb_ex || ertn_flush;
+assign redirect_pc = wb_ex ? ex_entry:ertn_entry;
 
 csr u_csr(
     .clk(clk),
