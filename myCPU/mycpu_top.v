@@ -161,7 +161,7 @@ function irq_control_csr;
     input [13:0] num;
     begin
         irq_control_csr = num == 14'h0000 || num == 14'h0004 ||
-                          num == 14'h0005;
+                          num == 14'h0005 || num == 14'h0041 || num == 14'h0044;
     end
 endfunction
 

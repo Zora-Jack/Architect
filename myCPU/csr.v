@@ -30,6 +30,9 @@ localparam CSR_SAVE3  = 14'h0033;
 localparam CSR_ESTAT  = 14'h0005;
 localparam CSR_ECFG   = 14'h0004;
 localparam CSR_BADV   = 14'h0007;
+localparam CSR_TCFG   = 14'h0041;
+localparam CSR_TVAL   = 14'h0042;
+localparam CSR_TICLR  = 14'h0044;
 
 reg [1:0]   csr_crmd_plv;
 reg         csr_crmd_ie;
@@ -50,20 +53,47 @@ reg [8:0]   csr_estat_esubcode;
 wire [31:0] csr_estat_rvalue;
 reg [12:0] csr_ecfg_lie;
 reg [31:0] csr_badv;
+reg [31:0] csr_tcfg;
+reg [31:0] timer_cnt;
 reg [7:0]  csr_estat_hwi;
-wire [12:0] csr_estat_is = {3'b0, csr_estat_hwi, csr_estat_is10};
+reg        csr_estat_ti;
+wire [12:0] csr_estat_is = {1'b0, csr_estat_ti, 1'b0,
+                           csr_estat_hwi, csr_estat_is10};
+wire [31:0] tcfg_next = (csr_wmask & csr_wvalue) |
+                        (~csr_wmask & csr_tcfg);
 
 // 屏蔽位只控制中断响应，ESTAT 始终记录各中断源。
 always @(posedge clk) begin
     if (reset) begin
         csr_ecfg_lie <= 13'b0;
         csr_estat_hwi <= 8'b0;
+        csr_tcfg <= 32'b0;
+        timer_cnt <= 32'hffffffff;
+        csr_estat_ti <= 1'b0;
     end
     else begin
         csr_estat_hwi <= hw_int;
         if (csr_we && csr_num == CSR_ECFG)
             csr_ecfg_lie <= ((csr_wmask[12:0] & csr_wvalue[12:0]) |
                             (~csr_wmask[12:0] & csr_ecfg_lie)) & 13'h1bff;
+        if (csr_we && csr_num == CSR_TCFG)
+            csr_tcfg <= tcfg_next;
+
+        // 配置写入优先；单次到期后停在全 1，周期模式重新装载。
+        if (csr_we && csr_num == CSR_TCFG && tcfg_next[0])
+            timer_cnt <= {tcfg_next[31:2], 2'b0};
+        else if (csr_tcfg[0] && timer_cnt != 32'hffffffff) begin
+            if (timer_cnt == 0 && csr_tcfg[1])
+                timer_cnt <= {csr_tcfg[31:2], 2'b0};
+            else
+                timer_cnt <= timer_cnt - 32'd1;
+        end
+
+        // 到期置位优先于同拍清除，关定时器不会清除已挂起中断。
+        if (csr_tcfg[0] && timer_cnt == 0)
+            csr_estat_ti <= 1'b1;
+        else if (csr_we && csr_num == CSR_TICLR && csr_wmask[0] && csr_wvalue[0])
+            csr_estat_ti <= 1'b0;
     end
 end
 
@@ -164,7 +194,9 @@ assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_SAVE3)}} & (csr_save3) |
                     {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue) |
                     {32{(csr_num==CSR_ECFG)}} & ({19'b0,csr_ecfg_lie}) |
-                    {32{(csr_num==CSR_BADV)}} & (csr_badv);
+                    {32{(csr_num==CSR_BADV)}} & (csr_badv) |
+                    {32{(csr_num==CSR_TCFG)}} & (csr_tcfg) |
+                    {32{(csr_num==CSR_TVAL)}} & (timer_cnt);
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;
