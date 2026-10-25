@@ -11,6 +11,8 @@ if {[file exists project/loongson.xpr]} {
 } else {
     source create_project.tcl
 }
+# 同步已有工程中的 CPU 源文件列表，包含新增的核心模块。
+add_files -quiet -scan_for_includes [glob -nocomplain [file join $root myCPU *.v]]
 set_property top soc_lite_top [get_filesets sources_1]
 set_property top tb_top [get_filesets sim_1]
 set_property xsim.simulate.log_all_signals false [get_filesets sim_1]

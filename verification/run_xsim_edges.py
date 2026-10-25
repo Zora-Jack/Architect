@@ -15,20 +15,29 @@ def run(tool,args,log):
     if result.returncode: raise RuntimeError(text[-6000:])
     return text
 
-run('xvlog',['--sv','--work','xil_defaultlib',HERE/'tb_cpu_edges.sv','-log',LOG/'compile_tool.log'],'compile.log')
-run('xelab',['--incr','--debug','typical','--relax','--mt','2',*[item for lib in libs for item in ['-L',lib]],'--snapshot','cpu_edges_real','xil_defaultlib.tb_cpu_edges','xil_defaultlib.glbl','-log',LOG/'elaborate_tool.log'],'elaborate.log')
 batch=LOG/'run.tcl';batch.write_text('run all\nexit\n')
 cases=json.loads((HERE/'edge_cases.json').read_text())
-passed=[]
-for case in cases:
-    case['rom']=(HERE/'cases'/(case['name']+'.hex')).as_posix()
-    args=['cpu_edges_real','-tclbatch',batch,'-log',LOG/(case['name']+'_tool.log')]
-    for key,value in case.items(): args+=['-testplusarg',f'{key}={value}']
-    options=LOG/(case['name']+'.options')
-    options.write_text('\n'.join('"'+str(arg).replace('\\','/')+'"' for arg in args)+'\n')
-    text=run('xsim',['-f',options],case['name']+'.log')
-    lines=[s for s in text.splitlines() if 'CPU PASS:' in s]
-    if len(lines)!=1 or 'Fatal:' in text or 'CPU FAIL' in text: raise RuntimeError(text[-6000:])
-    print(lines[0],flush=True);passed.append(case['name'])
-(HERE/'real_ip_edges.json').write_text(json.dumps({'passed':len(passed),'total':len(cases),'cases':passed,'simulator':'Vivado XSim 2025.1','ip':'actual Xilinx mul_ip and div_ip'},indent=2))
-print(f'REAL IP CPU EDGE PASS: {len(passed)}/{len(cases)}',flush=True)
+
+def suite(mode,selected,defines):
+    run('xvlog',['--sv',*defines,'--work','xil_defaultlib',HERE/'tb_cpu_edges.sv','-log',LOG/(mode+'_compile_tool.log')],mode+'_compile.log')
+    snapshot='cpu_'+mode+'_real'
+    run('xelab',['--incr','--debug','typical','--relax','--mt','2',*[item for lib in libs for item in ['-L',lib]],'--snapshot',snapshot,'xil_defaultlib.tb_cpu_edges','xil_defaultlib.glbl','-log',LOG/(mode+'_elaborate_tool.log')],mode+'_elaborate.log')
+    passed=[]
+    for original in selected:
+        case=dict(original)
+        case['rom']=(HERE/'cases'/(case['name']+'.hex')).as_posix()
+        name=mode+'_'+case['name']
+        args=[snapshot,'-tclbatch',batch,'-log',LOG/(name+'_tool.log')]
+        for key,value in case.items(): args+=['-testplusarg',f'{key}={value}']
+        options=LOG/(name+'.options')
+        options.write_text('\n'.join('"'+str(arg).replace('\\','/')+'"' for arg in args)+'\n')
+        text=run('xsim',['-f',options],name+'.log')
+        lines=[s for s in text.splitlines() if 'CPU PASS:' in s]
+        if len(lines)!=1 or 'Fatal:' in text or 'CPU FAIL' in text: raise RuntimeError(text[-6000:])
+        print(mode+': '+lines[0],flush=True);passed.append(case['name'])
+    return {'passed':len(passed),'total':len(selected),'cases':passed}
+
+core=suite('core',cases,[])
+wrapper=suite('wrapper',[case for case in cases if case['irq_mode']==3],['-d','TEST_LEGACY_WRAPPER'])
+(HERE/'real_ip_edges.json').write_text(json.dumps({**core,'wrapper':wrapper,'simulator':'Vivado XSim 2025.1','ip':'actual Xilinx mul_ip and div_ip'},indent=2))
+print(f"REAL IP CPU EDGE PASS: {core['passed']}/{core['total']}; WRAPPER: {wrapper['passed']}/{wrapper['total']}",flush=True)

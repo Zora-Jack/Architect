@@ -10,7 +10,13 @@ reg [31:0] inst_sram_rdata=0,data_sram_rdata=0;
 wire [31:0] debug_wb_pc,debug_wb_rf_wdata;
 wire [4:0] debug_wb_rf_wnum;
 reg [31:0] rom[0:1023], ram[0:1023], regs_seen[0:31];
-mycpu_top dut(.*);
+`ifdef TEST_LEGACY_WRAPPER
+mycpu_top wrapper_dut(.*);
+`define CPU_DUT wrapper_dut.u_core
+`else
+mycpu_core dut(.*);
+`define CPU_DUT dut
+`endif
 string rom_file, case_name;
 integer ecode, div_expected, irq_mode, irq_bit, reg10_expected;
 integer traps=0, starts=0, cycles=0, i, k, ignored;
@@ -27,15 +33,15 @@ always @(posedge clk) begin
     if(resetn) begin
         cycles=cycles+1;
         if(cycles>2000) $fatal(1,"CPU timeout %s pc=%h",case_name,debug_wb_pc);
-        if(dut.div_start) starts=starts+1;
-        if(dut.id_ex_valid && dut.ex_exception && data_sram_en)
+        if(`CPU_DUT.div_start) starts=starts+1;
+        if(`CPU_DUT.id_ex_valid && `CPU_DUT.ex_exception && data_sram_en)
             $fatal(1,"CPU faulting memory request %s",case_name);
-        if(dut.wb_ex) begin
+        if(`CPU_DUT.wb_ex) begin
             traps=traps+1;
-            if(ecode<0 || traps!=1 || dut.wb_ecode!=ecode || dut.mem_wb_pc!=fault_pc)
-                $fatal(1,"CPU exception %s traps=%0d code=%h pc=%h expected=%h",case_name,traps,dut.wb_ecode,dut.mem_wb_pc,fault_pc);
-            if(check_badv && dut.mem_wb_vaddr!==badv_expected)
-                $fatal(1,"CPU BADV input %s got=%h expected=%h",case_name,dut.mem_wb_vaddr,badv_expected);
+            if(ecode<0 || traps!=1 || `CPU_DUT.wb_ecode!=ecode || `CPU_DUT.mem_wb_pc!=fault_pc)
+                $fatal(1,"CPU exception %s traps=%0d code=%h pc=%h expected=%h",case_name,traps,`CPU_DUT.wb_ecode,`CPU_DUT.mem_wb_pc,fault_pc);
+            if(check_badv && `CPU_DUT.mem_wb_vaddr!==badv_expected)
+                $fatal(1,"CPU BADV input %s got=%h expected=%h",case_name,`CPU_DUT.mem_wb_vaddr,badv_expected);
         end
         if(|debug_wb_rf_we && debug_wb_rf_wnum!=0)
             regs_seen[debug_wb_rf_wnum]=debug_wb_rf_wdata;
@@ -69,8 +75,8 @@ always @(posedge clk) begin
 end
 always @(negedge clk) begin
     if(resetn) begin
-        if(irq_mode==1 && dut.div_start) hw_int=1<<irq_bit;
-        if(irq_mode==2 && dut.wb_csr_we && dut.mem_wb_pc==trigger_pc) hw_int=1<<irq_bit;
+        if(irq_mode==1 && `CPU_DUT.div_start) hw_int=1<<irq_bit;
+        if(irq_mode==2 && `CPU_DUT.wb_csr_we && `CPU_DUT.mem_wb_pc==trigger_pc) hw_int=1<<irq_bit;
         if(traps>0) hw_int=0;
     end
 end
@@ -95,7 +101,7 @@ initial begin
     if(irq_mode==0) hw_int=1<<irq_bit;
     if(seed_counter) begin
         repeat(2) @(negedge clk);
-        dut.stable_counter=64'h00000000fffffff0;
+        `CPU_DUT.stable_counter=64'h00000000fffffff0;
     end
 end
 endmodule

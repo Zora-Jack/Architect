@@ -77,3 +77,15 @@ for case in cases:
 (HERE/'cpu_edges.log').write_text(''.join(out))
 (HERE/'edge_cases.json').write_text(json.dumps(cases,indent=2))
 print(f'CPU EDGE PASS: {len(cases)}/{len(cases)} cases')
+
+# 原接口封装运行同一组无需外部硬件中断的指令序列。
+wrapper_cases=[case for case in cases if case['irq_mode']==3]
+run([BIN/'iverilog.exe','-g2012','-DTEST_LEGACY_WRAPPER','-s','tb_cpu_edges','-o','wrapper_edges.vvp',HERE/'tb_cpu_edges.sv',HERE/'ip_models.v',*CPU.glob('*.v')])
+wrapper_out=[]
+for case in wrapper_cases:
+    result=run([BIN/'vvp.exe','wrapper_edges.vvp',*[f'+{k}={v}' for k,v in case.items()]])
+    if 'CPU PASS:' not in result: raise RuntimeError(result)
+    wrapper_out.append(result)
+(HERE/'cpu_wrapper_edges.log').write_text(''.join(wrapper_out))
+(HERE/'wrapper_edges.json').write_text(json.dumps({'passed':len(wrapper_cases),'total':len(wrapper_cases),'cases':[c['name'] for c in wrapper_cases]},indent=2))
+print(f'WRAPPER EDGE PASS: {len(wrapper_cases)}/{len(wrapper_cases)} cases')

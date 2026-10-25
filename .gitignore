@@ -35,5 +35,6 @@ xsim.dir/
 /verification/cases/
 /verification/edge_cases.json
 /verification/real_ip_edges.json
+/verification/wrapper_edges.json
 /verification/real_ip_logs/
 /verification/*.rpt
