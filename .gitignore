@@ -28,3 +28,12 @@ xsim.dir/
 # Keep the XCI configuration; regenerate all neighboring IP output products
 /soc_verify/soc_bram/rtl/xilinx_ip/*/*
 !/soc_verify/soc_bram/rtl/xilinx_ip/*/*.xci
+
+# Local regression outputs and FPGA programming artifacts
+*.bit
+/verification/*.vvp
+/verification/cases/
+/verification/edge_cases.json
+/verification/real_ip_edges.json
+/verification/real_ip_logs/
+/verification/*.rpt
