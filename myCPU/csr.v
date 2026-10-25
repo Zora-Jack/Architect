@@ -5,6 +5,7 @@ module csr(
     input  wire [31:0] wb_pc,
     input  wire [5:0]  wb_ecode,
     input  wire [8:0]  wb_esubcode,
+    input  wire [31:0] wb_vaddr,
     input  wire        ertn_flush,
     input  wire        csr_we,
     input  wire [13:0] csr_num,
@@ -24,6 +25,7 @@ localparam CSR_SAVE1  = 14'h0031;
 localparam CSR_SAVE2  = 14'h0032;
 localparam CSR_SAVE3  = 14'h0033;
 localparam CSR_ESTAT  = 14'h0005;
+localparam CSR_BADV   = 14'h0007;
 
 reg [1:0]   csr_crmd_plv;
 reg         csr_crmd_ie;
@@ -42,6 +44,13 @@ reg [1:0]   csr_estat_is10;
 reg [5:0]   csr_estat_ecode;
 reg [8:0]   csr_estat_esubcode;
 wire [31:0] csr_estat_rvalue;
+reg [31:0] csr_badv;
+
+always @(posedge clk) begin
+    if (wb_ex && wb_ecode == 6'h08)
+        csr_badv <= wb_vaddr;
+end
+
 
 always @(posedge clk) begin
     if (reset)begin
@@ -124,13 +133,14 @@ assign csr_eentry_rvalue = {csr_eentry_va,6'b0};
 
 assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_PRMD)}} & (csr_prmd_rvalue) |
-                    {32{(csr_num==CSR_ERA)}} & (csr_era_pc)       |
-                    {32{(csr_num==CSR_EENTRY)}} & (csr_eentry_rvalue)|
-                    {32{(csr_num==CSR_SAVE0)}} & (csr_save0)      |
-                    {32{(csr_num==CSR_SAVE1)}} & (csr_save1)      |
-                    {32{(csr_num==CSR_SAVE2)}} & (csr_save2)      |
-                    {32{(csr_num==CSR_SAVE3)}} & (csr_save3)      |
-                    {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue);
+                    {32{(csr_num==CSR_ERA)}} & (csr_era_pc) |
+                    {32{(csr_num==CSR_EENTRY)}} & (csr_eentry_rvalue) |
+                    {32{(csr_num==CSR_SAVE0)}} & (csr_save0) |
+                    {32{(csr_num==CSR_SAVE1)}} & (csr_save1) |
+                    {32{(csr_num==CSR_SAVE2)}} & (csr_save2) |
+                    {32{(csr_num==CSR_SAVE3)}} & (csr_save3) |
+                    {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue) |
+                    {32{(csr_num==CSR_BADV)}} & (csr_badv);
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;

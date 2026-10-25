@@ -144,7 +144,13 @@ wire        pipeline_flush;
 wire [31:0] redirect_pc;
 wire        mem_redirect_pending;
 wire        ex_store_allowed;
-
+wire        inst_break;
+wire        id_adef;
+wire        id_exception;
+wire [5:0]  id_ecode;
+wire        ex_exception;
+wire [5:0]  ex_ecode;
+wire [5:0]  wb_ecode;
 wire        id_allowin;
 wire        id_ready_go;
 
@@ -297,7 +303,8 @@ end
 reg id_ex_res_from_mem;
 reg ex_mem_res_from_mem;
 reg [31:0] ex_mem_op_result;
-assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul)) && !br_load_wait && !csr_result_wait;
+assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
+                     && !br_load_wait && !csr_result_wait;
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -376,6 +383,13 @@ assign inst_csrwr  = inst_csr && (rj==5'b1);
 assign inst_csrxchg = inst_csr && (rj!=5'b0 && rj!=5'b1);
 assign inst_syscall = Inst[31:15]==17'h00056;
 assign inst_ertn   = Inst==32'h06483800;
+assign inst_break = Inst[31:15] == 17'h00054;
+
+assign id_adef = (pc_reg[1:0] != 2'b0);
+assign id_exception = id_adef || inst_syscall || inst_break || !inst_valid_decode;
+assign id_ecode = id_adef ? 6'h08 :
+                  inst_syscall ? 6'h0b :
+                  inst_break ? 6'h0c : 6'h0d;
 
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld | inst_st
@@ -420,7 +434,7 @@ assign inst_valid_decode =
     is_mul | is_div |
     inst_ld | inst_st |
     inst_cond_br | inst_jirl | inst_b | inst_bl|
-    inst_csr | inst_syscall | inst_ertn;
+    inst_csr | inst_syscall | inst_ertn | inst_break;
 
 
 
@@ -585,7 +599,7 @@ assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-) && id_to_ex_valid && ex_allowin;
+) && id_to_ex_valid && ex_allowin && !id_exception;
 assign br_target = (inst_cond_br | inst_bl | inst_b)
                  ? (pc_reg + br_offs)
                  : (br_rj_value + jirl_offs);
@@ -625,6 +639,8 @@ reg [31:0] id_ex_csr_wmask;
 reg [31:0] id_ex_csr_wvalue;
 reg        id_ex_syscall;
 reg        id_ex_ertn;
+reg        id_ex_exception;
+reg [5:0]  id_ex_ecode;
 
 wire div_start;
 wire div_done;
@@ -645,6 +661,8 @@ reg id_ex_mem_signed;
 reg [3:0] id_ex_mem_re_loc;
 always @(posedge clk) begin
     if (id_to_ex_valid && ex_allowin)begin
+        id_ex_exception <= id_exception;
+        id_ex_ecode <= id_ecode;
         id_ex_is_csr <= inst_csr;
         id_ex_csr_we <= id_csr_we;
         id_ex_csr_num <= id_csr_num;
@@ -670,7 +688,7 @@ always @(posedge clk) begin
         id_ex_div_op <= div_op;
         id_ex_div_src1 <= div_src1;
         id_ex_div_src2 <= div_src2;
-        id_ex_is_div <= is_div;
+        id_ex_is_div <= is_div && !id_exception;
     end
     if (reset || pipeline_flush) begin
         id_ex_valid <= 1'b0;
@@ -697,12 +715,13 @@ end
 assign ex_ready_go = !div_wait;
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 //提前取消会被异常冲刷的除法
-assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent && !pipeline_flush && !mem_redirect_pending;
+assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
+                   && !ex_exception && !pipeline_flush && !mem_redirect_pending;
 
 
 div_ip u_div_ip(
     .aclk(clk),
-    .aresetn(~reset),
+    .aresetn(~(reset || pipeline_flush)),
     .s_axis_dividend_tvalid(div_start),
     .s_axis_divisor_tvalid(div_start),
     .s_axis_dividend_tdata({7'b0,id_ex_div_src1}),
@@ -741,6 +760,9 @@ assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
 assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
+assign ex_exception = id_ex_exception;
+assign ex_ecode = id_ex_ecode;
+
 assign ex_to_mem_valid = id_ex_valid && ex_ready_go && !pipeline_flush;
 reg ex_mem_signed;
 reg [3:0]  ex_mem_mem_re;
@@ -755,6 +777,9 @@ reg [31:0] ex_mem_csr_wmask;
 reg [31:0] ex_mem_csr_wvalue;
 reg        ex_mem_syscall;
 reg        ex_mem_ertn;
+reg        ex_mem_exception;
+reg [5:0]  ex_mem_ecode;
+reg [31:0] ex_mem_vaddr;
 always @(posedge clk)begin
     if (reset || pipeline_flush) begin
         ex_mem_valid <= 1'b0;
@@ -770,6 +795,9 @@ always @(posedge clk)begin
         ex_mem_csr_wvalue <= id_ex_csr_wvalue;
         ex_mem_syscall <= id_ex_syscall;
         ex_mem_ertn <= id_ex_ertn;
+        ex_mem_exception <= ex_exception;
+        ex_mem_ecode <= ex_ecode;
+        ex_mem_vaddr <= id_ex_ecode == 6'h08 && id_ex_exception ? id_ex_pc : alu_result;
         ex_mem_op_result <= op_result;
         ex_mem_res_from_mem <= id_ex_res_from_mem;
         ex_mem_gr_we <= id_ex_gr_we;
@@ -781,7 +809,7 @@ always @(posedge clk)begin
 end
 
 assign mem_allowin = !ex_mem_valid||(mem_ready_go && wb_allowin);
-assign ex_store_allowed = !reset && id_ex_valid && !id_ex_syscall
+assign ex_store_allowed = !reset && id_ex_valid && !ex_exception
                            && !id_ex_ertn && !mem_redirect_pending && !pipeline_flush;
 wire [7:0]  load_byte;
 wire [15:0] load_half;
@@ -799,7 +827,7 @@ assign load_half = ex_mem_op_result[1]
                  ? data_sram_rdata[31:16]
                  : data_sram_rdata[15:0];
 
-assign data_sram_en    = 1'b1;
+assign data_sram_en    = ex_store_allowed && (id_ex_res_from_mem || (|id_ex_mem_we));
 assign data_sram_we    = ex_store_allowed?(id_ex_mem_we << op_result[1:0]):4'b0;
 assign data_sram_addr  = op_result;
 // Replicate store data; byte write enables select the addressed lanes.
@@ -836,7 +864,7 @@ assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
 assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
 assign mem_ready_go = 1'b1;
 assign mem_to_wb_valid = ex_mem_valid && mem_ready_go && !pipeline_flush;
-assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn||ex_mem_syscall);
+assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn || ex_mem_exception);
 
 reg [4:0] mem_wb_dest;
 reg mem_wb_gr_we;
@@ -849,6 +877,9 @@ reg [31:0] mem_wb_csr_wmask;
 reg [31:0] mem_wb_csr_wvalue;
 reg        mem_wb_syscall;
 reg        mem_wb_ertn;
+reg        mem_wb_exception;
+reg [5:0]  mem_wb_ecode;
+reg [31:0] mem_wb_vaddr;
 always @(posedge clk)begin
     if (reset || pipeline_flush) begin
         mem_wb_valid <= 1'b0;
@@ -864,6 +895,9 @@ always @(posedge clk)begin
         mem_wb_csr_wvalue <= ex_mem_csr_wvalue;
         mem_wb_syscall <= ex_mem_syscall;
         mem_wb_ertn <= ex_mem_ertn;
+        mem_wb_exception <= ex_mem_exception;
+        mem_wb_ecode <= ex_mem_ecode;
+        mem_wb_vaddr <= ex_mem_vaddr;
         mem_wb_gr_we <= ex_mem_gr_we;
         mem_wb_final_result <= final_result;
         mem_wb_dest <= ex_mem_dest;
@@ -872,7 +906,7 @@ always @(posedge clk)begin
 end
 
 assign wb_allowin = 1'b1;
-assign rf_we    = mem_wb_gr_we && mem_wb_valid;
+assign rf_we    = !reset && mem_wb_gr_we && mem_wb_valid && !wb_ex;
 assign rf_waddr = mem_wb_dest;
 assign rf_wdata = wb_result;
 //id与wb的阻塞
@@ -891,9 +925,10 @@ assign stall = !id_ready_go || !ex_allowin;
 /* answer
  * bug：debug_wb_rf_we拼写错误
  */
-assign wb_csr_we = !reset && mem_wb_valid && mem_wb_is_csr && mem_wb_csr_we;
-assign wb_ex     = !reset && mem_wb_valid && mem_wb_syscall;
-assign ertn_flush= !reset && mem_wb_valid && mem_wb_ertn;
+assign wb_csr_we = !reset && mem_wb_valid && mem_wb_is_csr && mem_wb_csr_we && !wb_ex;
+assign wb_ex     = !reset && mem_wb_valid && mem_wb_exception;
+assign wb_ecode  = mem_wb_ecode;
+assign ertn_flush= !reset && mem_wb_valid && mem_wb_ertn && !wb_ex;
 assign pipeline_flush = wb_ex || ertn_flush;
 assign redirect_pc = wb_ex ? ex_entry:ertn_entry;
 
@@ -905,9 +940,10 @@ csr u_csr(
     .csr_wvalue(mem_wb_csr_wvalue),
     .csr_rvalue(csr_rvalue),
     .csr_we(wb_csr_we),
-    .wb_ecode(6'h0b),
+    .wb_ecode(wb_ecode),
     .wb_esubcode(9'b0),
     .wb_pc(mem_wb_pc),
+    .wb_vaddr(mem_wb_vaddr),
     .wb_ex(wb_ex),
     .ex_entry(ex_entry),
     .ertn_entry(ertn_entry),
