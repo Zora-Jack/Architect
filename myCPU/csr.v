@@ -30,6 +30,7 @@ localparam CSR_SAVE3  = 14'h0033;
 localparam CSR_ESTAT  = 14'h0005;
 localparam CSR_ECFG   = 14'h0004;
 localparam CSR_BADV   = 14'h0007;
+localparam CSR_TID    = 14'h0040;
 localparam CSR_TCFG   = 14'h0041;
 localparam CSR_TVAL   = 14'h0042;
 localparam CSR_TICLR  = 14'h0044;
@@ -53,6 +54,7 @@ reg [8:0]   csr_estat_esubcode;
 wire [31:0] csr_estat_rvalue;
 reg [12:0] csr_ecfg_lie;
 reg [31:0] csr_badv;
+reg [31:0] csr_tid;
 reg [31:0] csr_tcfg;
 reg [31:0] timer_cnt;
 reg [7:0]  csr_estat_hwi;
@@ -67,6 +69,7 @@ always @(posedge clk) begin
     if (reset) begin
         csr_ecfg_lie <= 13'b0;
         csr_estat_hwi <= 8'b0;
+        csr_tid <= 32'b0;
         csr_tcfg <= 32'b0;
         timer_cnt <= 32'hffffffff;
         csr_estat_ti <= 1'b0;
@@ -76,6 +79,8 @@ always @(posedge clk) begin
         if (csr_we && csr_num == CSR_ECFG)
             csr_ecfg_lie <= ((csr_wmask[12:0] & csr_wvalue[12:0]) |
                             (~csr_wmask[12:0] & csr_ecfg_lie)) & 13'h1bff;
+        if (csr_we && csr_num == CSR_TID)
+            csr_tid <= (csr_wmask & csr_wvalue) | (~csr_wmask & csr_tid);
         if (csr_we && csr_num == CSR_TCFG)
             csr_tcfg <= tcfg_next;
 
@@ -186,17 +191,18 @@ assign csr_eentry_rvalue = {csr_eentry_va,6'b0};
 
 assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_PRMD)}} & (csr_prmd_rvalue) |
-                    {32{(csr_num==CSR_ERA)}} & (csr_era_pc) |
-                    {32{(csr_num==CSR_EENTRY)}} & (csr_eentry_rvalue) |
-                    {32{(csr_num==CSR_SAVE0)}} & (csr_save0) |
-                    {32{(csr_num==CSR_SAVE1)}} & (csr_save1) |
-                    {32{(csr_num==CSR_SAVE2)}} & (csr_save2) |
-                    {32{(csr_num==CSR_SAVE3)}} & (csr_save3) |
-                    {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue) |
-                    {32{(csr_num==CSR_ECFG)}} & ({19'b0,csr_ecfg_lie}) |
-                    {32{(csr_num==CSR_BADV)}} & (csr_badv) |
-                    {32{(csr_num==CSR_TCFG)}} & (csr_tcfg) |
-                    {32{(csr_num==CSR_TVAL)}} & (timer_cnt);
+                    {32{(csr_num==CSR_ERA)}} & (csr_era_pc)       |
+                    {32{(csr_num==CSR_EENTRY)}} & (csr_eentry_rvalue)|
+                    {32{(csr_num==CSR_SAVE0)}} & (csr_save0)      |
+                    {32{(csr_num==CSR_SAVE1)}} & (csr_save1)      |
+                    {32{(csr_num==CSR_SAVE2)}} & (csr_save2)      |
+                    {32{(csr_num==CSR_SAVE3)}} & (csr_save3)      |
+                    {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue)|
+                    {32{(csr_num==CSR_ECFG)}} & {19'b0,csr_ecfg_lie}|
+                    {32{(csr_num==CSR_BADV)}} & csr_badv|
+                    {32{(csr_num==CSR_TID)}} & csr_tid|
+                    {32{(csr_num==CSR_TCFG)}} & csr_tcfg|
+                    {32{(csr_num==CSR_TVAL)}} & timer_cnt;
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;
