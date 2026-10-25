@@ -1,13 +1,42 @@
 {
+  "revision": "original_soc_compatible",
+  "source_code_commit": "df85d8998e227d60c89dfc0b3ea2d3e25c5ee9cd",
   "official_points_passed": 58,
   "official_points_total": 58,
   "official_simulation_end_ns": 2009555,
   "csr_checks_passed": 892,
-  "cpu_edges_icarus": {
+  "core_edges_icarus": {
     "passed": 39,
     "total": 39
   },
-  "cpu_edges_real_xilinx_ip": {
+  "wrapper_edges_icarus": {
+    "passed": 21,
+    "total": 21,
+    "cases": [
+      "break",
+      "syscall",
+      "ine_zero",
+      "ine_ones",
+      "ine_counter_reserved",
+      "ale_ld_w_1",
+      "ale_ld_w_2",
+      "ale_ld_w_3",
+      "ale_ld_h_1",
+      "ale_ld_hu_3",
+      "ale_st_w_1",
+      "ale_st_w_2",
+      "ale_st_w_3",
+      "ale_st_h_1",
+      "ale_st_h_3",
+      "adef_1",
+      "adef_2",
+      "adef_3",
+      "swi_0",
+      "swi_1",
+      "counter_rollover_forward"
+    ]
+  },
+  "real_ip_edges": {
     "passed": 39,
     "total": 39,
     "cases": [
@@ -51,33 +80,80 @@
       "disable_ie_with_arriving_irq",
       "counter_rollover_forward"
     ],
+    "wrapper": {
+      "passed": 21,
+      "total": 21,
+      "cases": [
+        "break",
+        "syscall",
+        "ine_zero",
+        "ine_ones",
+        "ine_counter_reserved",
+        "ale_ld_w_1",
+        "ale_ld_w_2",
+        "ale_ld_w_3",
+        "ale_ld_h_1",
+        "ale_ld_hu_3",
+        "ale_st_w_1",
+        "ale_st_w_2",
+        "ale_st_w_3",
+        "ale_st_h_1",
+        "ale_st_h_3",
+        "adef_1",
+        "adef_2",
+        "adef_3",
+        "swi_0",
+        "swi_1",
+        "counter_rollover_forward"
+      ]
+    },
     "simulator": "Vivado XSim 2025.1",
     "ip": "actual Xilinx mul_ip and div_ip"
   },
+  "compatibility_proof": "compatibility.json",
   "patch_roundtrip": {
     "passed": true,
+    "scope": "myCPU only; no soc_verify changes",
     "files_verified": [
       "myCPU/alu.v",
       "myCPU/csr.v",
+      "myCPU/mycpu_core.v",
       "myCPU/mycpu_top.v",
       "myCPU/regfile.v",
-      "myCPU/tools.v",
-      "soc_verify/soc_bram/rtl/soc_lite_top.v"
-    ],
-    "changed_files": [
-      "myCPU/csr.v",
-      "myCPU/mycpu_top.v",
-      "soc_verify/soc_bram/rtl/soc_lite_top.v"
+      "myCPU/tools.v"
     ]
+  },
+  "textbook_audit": {
+    "title": "CPU设计实战：LoongArch版",
+    "edition": "2024",
+    "source_file": "book.txt",
+    "sha256": "2a982e6ef149d64d7c9d54573ddf3d31a0f4f78ba0d1a32d3b9ced72ca357e41",
+    "bytes": 817157,
+    "sections_read": [
+      "7.2",
+      "7.3",
+      "7.4",
+      "7.5.1",
+      "7.5.2",
+      "2.3.1 relevant environment guidance",
+      "3.1.4 module guidance",
+      "D.3"
+    ],
+    "requirements_conclusion": "CPU functions and simulation meet experiment 13; new-wrapper board rerun remains pending",
+    "recommendation_differences": [
+      "ADEF detected in ID rather than recommended pre-IF; textbook allows current instruction-RAM limitation",
+      "Exception Ecode encoded early rather than beginner-recommended separate flags"
+    ],
+    "soc_change_required_by_textbook": false
   },
   "vivado": "2025.1",
   "fpga": "xc7a200tfbg676-1",
   "cpu_clock_mhz": 50,
   "routed_timing": {
-    "WNS_ns": 0.368,
-    "TNS_ns": 0,
-    "WHS_ns": 0.037,
-    "THS_ns": 0,
+    "WNS_ns": 0.186,
+    "TNS_ns": 0.0,
+    "WHS_ns": 0.027,
+    "THS_ns": 0.0,
     "all_user_specified_constraints_met": true,
     "input_ports_without_input_delay": 15,
     "output_ports_without_output_delay": 71
@@ -85,120 +161,26 @@
   "drc": {
     "errors": 0,
     "warnings": 13,
-    "warning_rules": [
-      "CFGBVS-1",
-      "DPIP-1",
-      "DPOP-1",
-      "DPOP-2"
-    ]
+    "critical_warnings": 0
   },
   "bitstream": {
     "bytes": 9730777,
-    "sha256": "a8a65118cff97c9de4e41ce9ad7479a95560a55c78e17aff6b758b9ac1d084d6"
+    "sha256": "7521da09b77df6261ca2813250bfd3955f1400885e6e1bd656858325ffb52cde"
   },
   "physical_board_validation": {
-    "status": "passed_user_reported",
-    "reported_date": "2026-10-25",
-    "evidence": "Operator explicitly reported that the board test passed without problems in the current conversation.",
-    "independent_hardware_capture": false
+    "status": "pending",
+    "operator_will_retest_after_delivery": true,
+    "expected_display": "3A00003A",
+    "previous_implementation_record": "validation_direct_input_previous.json"
   },
   "lab_report": "excluded_by_user",
-  "external_submission": "Course platform submission not performed",
-  "clean_source_replay": {
-    "passed": true,
-    "official_points_passed": 58,
-    "official_points_total": 58,
-    "simulation_end_ns": 2009555,
-    "cache": "none at start",
-    "verified_files": [
-      "myCPU/alu.v",
-      "myCPU/csr.v",
-      "myCPU/mycpu_top.v",
-      "myCPU/regfile.v",
-      "myCPU/tools.v",
-      "soc_verify/soc_bram/rtl/soc_lite_top.v",
-      "func/obj/inst_ram.coe",
-      "func/obj/inst_ram.mif",
-      "gettrace/golden_trace.txt"
-    ]
-  },
-  "source_baseline": {
-    "repository": "Zora-Jack/Architect",
-    "branch": "exp13",
-    "commit": "ffdaba94410ceb78c281448ca2aae4f950db93ca"
-  },
-  "repository_local_regression": {
-    "cpu_cases_passed": 39,
-    "cpu_cases_total": 39,
-    "csr_checks_passed": 892
-  },
+  "course_platform_submission": "not_performed",
   "source_sha256": {
     "myCPU/alu.v": "04a10939fc533703fe8e2ea563da22e4d78bdf7d987cfe90d428734955e224fa",
     "myCPU/csr.v": "501aae5b3274a7b280cc26ed7c4bd87046081ef52c458d6d68206e936e2c2bc6",
-    "myCPU/mycpu_top.v": "c3a1ba70b0abb49bbdee36576ed7c5081454287ad164acc7b83e9c1d4a27c15b",
+    "myCPU/mycpu_core.v": "522eb0d22f00b72b786b33d7b4f3db7ea6f04c9759facb1c226ada867c7857bb",
+    "myCPU/mycpu_top.v": "3e855fc2c4f856947d5663c1cbdd2ff04366e48541312ea7a5db454dc725295a",
     "myCPU/regfile.v": "af98146a32e00d3d20ed7646414efe509c7e0ee59d4f5232c0a44a61d1332d8c",
-    "myCPU/tools.v": "32761bb84ad3e5dab21e7a7bfe2b82908ce0d265dcfe0f7b2befc569e9f62f28",
-    "soc_verify/soc_bram/rtl/soc_lite_top.v": "0deec9b83a5cc196674aba623790f377ce9c72eb585cba430595fd4843028db7"
-  },
-  "github_delivery": {
-    "method": "pull_request",
-    "base_branch": "exp13",
-    "head_branch": "exp13-exceptions-interrupts",
-    "preserve_feature_commit_history": true
-  },
-  "repository_official_xsim_replay": {
-    "passed": true,
-    "points_passed": 58,
-    "points_total": 58,
-    "simulation_end_ns": 2009555,
-    "simulator": "Vivado XSim 2025.1",
-    "generated_from_repository_entry_point": true
-  },
-  "repository_real_ip_replay": {
-    "passed": 39,
-    "total": 39,
-    "cases": [
-      "break",
-      "syscall",
-      "ine_zero",
-      "ine_ones",
-      "ine_counter_reserved",
-      "ale_ld_w_1",
-      "ale_ld_w_2",
-      "ale_ld_w_3",
-      "ale_ld_h_1",
-      "ale_ld_hu_3",
-      "ale_st_w_1",
-      "ale_st_w_2",
-      "ale_st_w_3",
-      "ale_st_h_1",
-      "ale_st_h_3",
-      "adef_1",
-      "adef_2",
-      "adef_3",
-      "hwi_0",
-      "hwi_0_masked",
-      "hwi_1",
-      "hwi_1_masked",
-      "hwi_2",
-      "hwi_2_masked",
-      "hwi_3",
-      "hwi_3_masked",
-      "hwi_4",
-      "hwi_4_masked",
-      "hwi_5",
-      "hwi_5_masked",
-      "hwi_6",
-      "hwi_6_masked",
-      "hwi_7",
-      "hwi_7_masked",
-      "swi_0",
-      "swi_1",
-      "irq_during_div",
-      "disable_ie_with_arriving_irq",
-      "counter_rollover_forward"
-    ],
-    "simulator": "Vivado XSim 2025.1",
-    "ip": "actual Xilinx mul_ip and div_ip"
+    "myCPU/tools.v": "32761bb84ad3e5dab21e7a7bfe2b82908ce0d265dcfe0f7b2befc569e9f62f28"
   }
 }

@@ -1,0 +1,26 @@
+{
+  "base_commit": "ffdaba94410ceb78c281448ca2aae4f950db93ca",
+  "committed_soc_directory_unchanged": true,
+  "soc_file_count": 13,
+  "soc_sha256": {
+    "soc_verify/soc_bram/rtl/BRIDGE/bridge_1x2.v": "e0cd8ad750d21c0dc4c8ab545fbc7ed65b203b5e07f278f4a240b3ab9c7d4609",
+    "soc_verify/soc_bram/rtl/CONFREG/confreg.v": "53f899bfa0b6794c2dc12b981addf0a22c7971466ea5a28289444b5672072ea4",
+    "soc_verify/soc_bram/rtl/soc_lite_top.v": "b1d389fd77e62367a129056a3ad81893e8eb27901dd280717359e222d9fb14b1",
+    "soc_verify/soc_bram/rtl/xilinx_ip/clk_pll/clk_pll.xci": "81d2d91ad4c619672350a712e65034ebfbed1f68758923fab3c564771daf456b",
+    "soc_verify/soc_bram/rtl/xilinx_ip/data_ram/data_ram.xci": "eae3d3c7417612391c8d6952f20f81fe92afb4d5aeb64d2ed94fe5cfd9178e74",
+    "soc_verify/soc_bram/rtl/xilinx_ip/div_ip/div_ip.xci": "5d34a867b10478fcde1c7c521936401a4b6801c578729eae1352e98b9e4e56dc",
+    "soc_verify/soc_bram/rtl/xilinx_ip/inst_ram/inst_ram.xci": "548c775f8104f06ccf3a4d47c72665e0e7f8c93621defc0c2dd34f54a2f2afff",
+    "soc_verify/soc_bram/rtl/xilinx_ip/mul_ip/mul_ip.xci": "9794211294b1baad162261d50cc374b7d40a892cff09681c1c234ef2d68d9f91",
+    "soc_verify/soc_bram/run_vivado/constraints/soc_lite_top.xdc": "a86f24e0196712a943be3b9e77bb2d31d133056eb0fadcc14cdd7e40fcdb8d6c",
+    "soc_verify/soc_bram/run_vivado/create_project.tcl": "decfdf12e2d89f1368c37713a544352f0287f1a4e45f887cf818a21172d8155e",
+    "soc_verify/soc_bram/testbench/Makefile": "3e7a9b7220e8ca46d01fbb4f867f362a95224a19f5bb1f4d25b6880b18e12f19",
+    "soc_verify/soc_bram/testbench/mycpu_tb.v": "0e705aac95de85edfcf09251aa7478fb5205565653744d5906957c3069f57047",
+    "soc_verify/soc_bram/testbench/sync_ram.v": "f41bcf71298aecac8e5f0622ce8f6a0745bbca217fe09a6af14491c2f400cdf3"
+  },
+  "legacy_cpu_port_declaration_identical": true,
+  "core_body_identical_after_module_rename": true,
+  "icarus_core_cases": 39,
+  "icarus_wrapper_cases": 21,
+  "csr_checks": 892,
+  "working_soc_directory_unchanged": true
+}
