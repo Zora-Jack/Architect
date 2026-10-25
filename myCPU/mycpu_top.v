@@ -1,7 +1,6 @@
 module mycpu_top(
     input  wire        clk,
     input  wire        resetn,
-    input  wire [7:0]  hw_int,
     // inst sram interface
     output wire [3:0]  inst_sram_we,
     output wire        inst_sram_en,
@@ -990,7 +989,7 @@ csr u_csr(
     .wb_esubcode(9'b0),
     .wb_pc(mem_wb_pc),
     .wb_vaddr(mem_wb_vaddr),
-    .hw_int(hw_int),
+    .hw_int(8'b0),
     .has_int(has_int),
     .current_plv(current_plv),
     .wb_ex(wb_ex),
