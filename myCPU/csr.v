@@ -47,7 +47,7 @@ wire [31:0] csr_estat_rvalue;
 reg [31:0] csr_badv;
 
 always @(posedge clk) begin
-    if (wb_ex && wb_ecode == 6'h08)
+    if (wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09))
         csr_badv <= wb_vaddr;
 end
 

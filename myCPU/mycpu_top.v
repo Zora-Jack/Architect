@@ -148,6 +148,7 @@ wire        inst_break;
 wire        id_adef;
 wire        id_exception;
 wire [5:0]  id_ecode;
+wire        ex_ale;
 wire        ex_exception;
 wire [5:0]  ex_ecode;
 wire [5:0]  wb_ecode;
@@ -760,8 +761,14 @@ assign forward_ex_rkd = stall_ex && (rf_r2_used && (rf_raddr2 == id_ex_dest));
 assign op_result = id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 
-assign ex_exception = id_ex_exception;
-assign ex_ecode = id_ex_ecode;
+// 字访问检查低两位，半字访问检查最低位；字节访问始终对齐。
+assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
+                (((id_ex_mem_re_loc == 4'b1111 || id_ex_mem_we == 4'b1111)
+                  && (|alu_result[1:0])) ||
+                 ((id_ex_mem_re_loc == 4'b0011 || id_ex_mem_we == 4'b0011)
+                  && alu_result[0]));
+assign ex_exception = id_ex_exception || ex_ale;
+assign ex_ecode = id_ex_exception ? id_ex_ecode : 6'h09;
 
 assign ex_to_mem_valid = id_ex_valid && ex_ready_go && !pipeline_flush;
 reg ex_mem_signed;
