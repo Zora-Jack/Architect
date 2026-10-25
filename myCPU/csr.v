@@ -6,6 +6,7 @@ module csr(
     input  wire [5:0]  wb_ecode,
     input  wire [8:0]  wb_esubcode,
     input  wire [31:0] wb_vaddr,
+    input  wire [7:0]  hw_int,
     input  wire        ertn_flush,
     input  wire        csr_we,
     input  wire [13:0] csr_num,
@@ -13,7 +14,9 @@ module csr(
     input  wire [31:0] csr_wvalue,
     output wire [31:0] csr_rvalue,
     output wire [31:0] ex_entry,
-    output wire [31:0] ertn_entry
+    output wire [31:0] ertn_entry,
+    output wire        has_int,
+    output wire [1:0]  current_plv
 );
 
 localparam CSR_CRMD = 14'h0000;
@@ -25,6 +28,7 @@ localparam CSR_SAVE1  = 14'h0031;
 localparam CSR_SAVE2  = 14'h0032;
 localparam CSR_SAVE3  = 14'h0033;
 localparam CSR_ESTAT  = 14'h0005;
+localparam CSR_ECFG   = 14'h0004;
 localparam CSR_BADV   = 14'h0007;
 
 reg [1:0]   csr_crmd_plv;
@@ -44,13 +48,32 @@ reg [1:0]   csr_estat_is10;
 reg [5:0]   csr_estat_ecode;
 reg [8:0]   csr_estat_esubcode;
 wire [31:0] csr_estat_rvalue;
+reg [12:0] csr_ecfg_lie;
 reg [31:0] csr_badv;
+reg [7:0]  csr_estat_hwi;
+wire [12:0] csr_estat_is = {3'b0, csr_estat_hwi, csr_estat_is10};
+
+// 屏蔽位只控制中断响应，ESTAT 始终记录各中断源。
+always @(posedge clk) begin
+    if (reset) begin
+        csr_ecfg_lie <= 13'b0;
+        csr_estat_hwi <= 8'b0;
+    end
+    else begin
+        csr_estat_hwi <= hw_int;
+        if (csr_we && csr_num == CSR_ECFG)
+            csr_ecfg_lie <= ((csr_wmask[12:0] & csr_wvalue[12:0]) |
+                            (~csr_wmask[12:0] & csr_ecfg_lie)) & 13'h1bff;
+    end
+end
 
 always @(posedge clk) begin
     if (wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09))
         csr_badv <= wb_vaddr;
 end
 
+assign has_int = csr_crmd_ie && (|(csr_ecfg_lie & csr_estat_is));
+assign current_plv = csr_crmd_plv;
 
 always @(posedge clk) begin
     if (reset)begin
@@ -140,11 +163,12 @@ assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_SAVE2)}} & (csr_save2) |
                     {32{(csr_num==CSR_SAVE3)}} & (csr_save3) |
                     {32{(csr_num==CSR_ESTAT)}} & (csr_estat_rvalue) |
+                    {32{(csr_num==CSR_ECFG)}} & ({19'b0,csr_ecfg_lie}) |
                     {32{(csr_num==CSR_BADV)}} & (csr_badv);
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;
 
-assign csr_estat_rvalue = {1'b0,csr_estat_esubcode,csr_estat_ecode,3'b0,11'b0,csr_estat_is10};
+assign csr_estat_rvalue = {1'b0,csr_estat_esubcode,csr_estat_ecode,3'b0,csr_estat_is};
 
 endmodule

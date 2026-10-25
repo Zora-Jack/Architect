@@ -1,6 +1,7 @@
 module mycpu_top(
     input  wire        clk,
     input  wire        resetn,
+    input  wire [7:0]  hw_int,
     // inst sram interface
     output wire [3:0]  inst_sram_we,
     output wire        inst_sram_en,
@@ -145,13 +146,25 @@ wire [31:0] redirect_pc;
 wire        mem_redirect_pending;
 wire        ex_store_allowed;
 wire        inst_break;
+wire        has_int;
+wire [1:0]  current_plv;
 wire        id_adef;
 wire        id_exception;
 wire [5:0]  id_ecode;
+wire        irq_csr_wait;
 wire        ex_ale;
 wire        ex_exception;
 wire [5:0]  ex_ecode;
 wire [5:0]  wb_ecode;
+// 控制中断状态的 CSR 提交后，下一条指令才采样中断请求。
+function irq_control_csr;
+    input [13:0] num;
+    begin
+        irq_control_csr = num == 14'h0000 || num == 14'h0004 ||
+                          num == 14'h0005;
+    end
+endfunction
+
 wire        id_allowin;
 wire        id_ready_go;
 
@@ -305,7 +318,7 @@ reg id_ex_res_from_mem;
 reg ex_mem_res_from_mem;
 reg [31:0] ex_mem_op_result;
 assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
-                     && !br_load_wait && !csr_result_wait;
+                     && !br_load_wait && !csr_result_wait && !irq_csr_wait;
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -387,8 +400,9 @@ assign inst_ertn   = Inst==32'h06483800;
 assign inst_break = Inst[31:15] == 17'h00054;
 
 assign id_adef = (pc_reg[1:0] != 2'b0);
-assign id_exception = id_adef || inst_syscall || inst_break || !inst_valid_decode;
-assign id_ecode = id_adef ? 6'h08 :
+assign id_exception = has_int || id_adef || inst_syscall || inst_break || !inst_valid_decode;
+assign id_ecode = has_int ? 6'h00 :
+                  id_adef ? 6'h08 :
                   inst_syscall ? 6'h0b :
                   inst_break ? 6'h0c : 6'h0d;
 
@@ -951,6 +965,9 @@ csr u_csr(
     .wb_esubcode(9'b0),
     .wb_pc(mem_wb_pc),
     .wb_vaddr(mem_wb_vaddr),
+    .hw_int(hw_int),
+    .has_int(has_int),
+    .current_plv(current_plv),
     .wb_ex(wb_ex),
     .ex_entry(ex_entry),
     .ertn_entry(ertn_entry),
@@ -959,6 +976,10 @@ csr u_csr(
 
 assign wb_result = mem_wb_is_csr ? csr_rvalue : mem_wb_final_result;
 assign csr_result_wait = (stall_ex && id_ex_is_csr) | (stall_mem && ex_mem_is_csr);
+assign irq_csr_wait =
+    (id_ex_valid && id_ex_csr_we && irq_control_csr(id_ex_csr_num)) ||
+    (ex_mem_valid && ex_mem_csr_we && irq_control_csr(ex_mem_csr_num)) ||
+    (mem_wb_valid && mem_wb_csr_we && irq_control_csr(mem_wb_csr_num));
 assign debug_wb_pc       = mem_wb_pc;
 assign debug_wb_rf_we    = {4{rf_we}};
 assign debug_wb_rf_wnum  = mem_wb_dest;
