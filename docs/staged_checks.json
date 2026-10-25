@@ -1,0 +1,78 @@
+{
+  "note": "Feature commits were reconstructed from the completed tested implementation; each stage was compiled and checked before committing.",
+  "stages": [
+    {
+      "stage": 1,
+      "compiled": true,
+      "cpu_cases_passed": [
+        "break",
+        "syscall",
+        "ine_zero",
+        "ine_ones",
+        "ine_counter_reserved",
+        "adef_1",
+        "adef_2",
+        "adef_3"
+      ],
+      "csr_result": null
+    },
+    {
+      "stage": 2,
+      "compiled": true,
+      "cpu_cases_passed": [
+        "ale_ld_w_1",
+        "ale_ld_w_2",
+        "ale_ld_w_3",
+        "ale_ld_h_1",
+        "ale_ld_hu_3",
+        "ale_st_w_1",
+        "ale_st_w_2",
+        "ale_st_w_3",
+        "ale_st_h_1",
+        "ale_st_h_3"
+      ],
+      "csr_result": null
+    },
+    {
+      "stage": 3,
+      "compiled": true,
+      "cpu_cases_passed": [
+        "hwi_0",
+        "hwi_0_masked",
+        "hwi_1",
+        "hwi_1_masked",
+        "hwi_2",
+        "hwi_2_masked",
+        "hwi_3",
+        "hwi_3_masked",
+        "hwi_4",
+        "hwi_4_masked",
+        "hwi_5",
+        "hwi_5_masked",
+        "hwi_6",
+        "hwi_6_masked",
+        "hwi_7",
+        "hwi_7_masked",
+        "swi_0",
+        "swi_1",
+        "irq_during_div",
+        "disable_ie_with_arriving_irq"
+      ],
+      "csr_result": "CSR PASS: 869 checks\nD:\\calab\\exp13_work\\git_handoff\\tb_csr_stage3.sv:95: $finish called at 8712000 (1ps)\n"
+    },
+    {
+      "stage": 4,
+      "compiled": true,
+      "cpu_cases_passed": [],
+      "csr_result": "CSR PASS: 891 checks\nD:\\calab\\exp13_work\\git_handoff\\tb_csr_stage4.sv:129: $finish called at 9272000 (1ps)\n"
+    },
+    {
+      "stage": 5,
+      "compiled": true,
+      "cpu_cases_passed": [
+        "counter_rollover_forward"
+      ],
+      "csr_result": "CSR PASS: 892 checks\nD:\\calab\\exp13_work\\git_handoff\\tb_csr_stage5.sv:130: $finish called at 9272000 (1ps)\n"
+    }
+  ]
+}
