@@ -1,0 +1,27 @@
+{
+  "passed": 21,
+  "total": 21,
+  "cases": [
+    "break",
+    "syscall",
+    "ine_zero",
+    "ine_ones",
+    "ine_counter_reserved",
+    "ale_ld_w_1",
+    "ale_ld_w_2",
+    "ale_ld_w_3",
+    "ale_ld_h_1",
+    "ale_ld_hu_3",
+    "ale_st_w_1",
+    "ale_st_w_2",
+    "ale_st_w_3",
+    "ale_st_h_1",
+    "ale_st_h_3",
+    "adef_1",
+    "adef_2",
+    "adef_3",
+    "swi_0",
+    "swi_1",
+    "counter_rollover_forward"
+  ]
+}

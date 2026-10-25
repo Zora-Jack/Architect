@@ -1,34 +1,75 @@
-# 实验 13 开发基线
+# 实验 13：异常、中断与计数器指令
 
-2026-10-18，从已完成的 exp12 迁入 CPU 和 IP 配置，为后续开发建立基线。
+在本分支原有实验十二基线上实现实验十三。保留实验十三的 func、预编译镜像、参考轨迹、SoC 环境和既有 IP 配置。
 
-## 来源与迁移范围
+## 功能与提交顺序
 
-- 来源提交：exp12 `d5453981bab1be61d9949838056c2ad9dae8ac93`。
-- `myCPU/`：原样复制 `mycpu_top.v`、`csr.v`、`alu.v`、`regfile.v`、`tools.v`，保留 exp12 的 51 条指令、CSR、syscall/ertn 和异常清空实现。
-- IP：原样复制 `clk_pll`、`inst_ram`、`data_ram`、`mul_ip`、`div_ip` 五份 XCI，适配 Vivado 2025.1。
-- 指令 RAM 的相对 COE 路径指向本目录的 `func/obj/inst_ram.coe`；数据 RAM 沿用不加载 COE 的配置。
-- 同步 `.gitignore`、`.gitattributes`、`.editorconfig`。
+| 顺序 | 功能 | 主要内容 |
+| --- | --- | --- |
+| 1 | 取指与译码异常 | ADEF、BRK、INE，异常码和故障 PC 传递到 WB，BADV，精确异常及后续副作用取消 |
+| 2 | 访存地址非对齐 | 字、半字的 ALE 检测，记录有效地址，禁止错误访存 |
+| 3 | 软件与硬件中断 | ECFG、两路软件中断、八路硬件中断、指令边界采样和中断控制 CSR 写入等待 |
+| 4 | 定时器 | TCFG、TVAL、TICLR，单次和周期计数、中断置位和写一清除 |
+| 5 | 计数器指令 | 64 位递增计数器、rdcntvl.w、rdcntvh.w、rdcntid、TID 和结果前递 |
+| 6 | 回归测试 | CPU 边界用例、CSR 检查、真实 Xilinx IP 复核及 Vivado 重建脚本 |
+| 7 | 验证说明 | 功能、时序、上板结果的证据边界及复现方法 |
 
-保留 exp13 原有 func、gettrace、SoC RTL、testbench、工程脚本和约束。没有复制 exp12 的测试镜像、参考轨迹、bitstream、补丁包或生成工程。
+这些提交从已经完成并验证的实现按功能整理，每个功能提交均单独编译并执行对应回归。最终五个 CPU 文件和 SoC 连接与本次已验证版本逐字节一致。分步检查结果见 [docs/staged_checks.json](docs/staged_checks.json)。
 
-## 验证边界
+异常在 WB 统一提交，保存 ERA、ESTAT、CRMD、PRMD 等状态并重定向，同时抑制错误路径的通用寄存器、CSR、访存和除法启动。ALE 在 EX 检查；BADV 对 ADEF 记录故障 PC，对 ALE 记录访存有效地址。
 
-逐文件核对了五份 CPU 源文件与五份 XCI 的 SHA-256，均与来源一致。对迁移前 exp13 文件进行全量哈希比较，仅原有三份时钟/RAM XCI 被替换，其余原有文件均未变化。
-原 XCI 备份及核验清单位于本机 `D:/architect/verification/exp13_migration_20261018/`。
+`hw_int[7:0]` 依次对应 HWI0～HWI7。官方 SoC 没有外接硬件中断源，`soc_lite_top.v` 中将其接为 `8'b0`。软件和定时器中断在 CPU 内产生；八路外部中断通过独立测试平台验证。
 
-exp12 已通过 n1～n47 功能仿真、50 MHz 实现时序及用户确认的上板测试；这些结果不代表 exp13 测试已通过。本次未实现 exp13 新功能，未运行 exp13 仿真或实现。
+## 验证结果
 
-后续按指导书 7.5.2 增加其他异常、中断及计时器指令，并扩展相关 CSR。尤其应重新检查 store/除法启动抑制：当前仅处理 syscall/ertn，新增异常及清空来源必须同步纳入。
+| 项目 | 结果与范围 |
+| --- | --- |
+| 官方功能仿真 | Vivado/XSim 2025.1，真实 Xilinx IP，n1～n58 全部 PASS，结束于 2,009,555 ns |
+| 干净源码复现 | 从无 Vivado 工程与 IP 缓存的副本重建，58/58 PASS |
+| 独立 CPU 测试 | 39/39；Icarus 行为 IP 和 XSim 真实 Xilinx IP 均通过 |
+| CSR 回归 | 892 项检查通过 |
+| 仓库内官方复现 | 使用本仓库的重建入口执行，58/58 PASS |
+| 仓库内回归 | 在本次 Git checkout 中重新运行 39 组 CPU 用例、真实 Xilinx IP 39/39 复核和 892 项 CSR 检查通过 |
+| 补丁重放 | 实际应用至实验十二副本，六个 RTL 文件与最终状态逐字节一致 |
+| 布线后时序 | CPU 50 MHz；WNS +0.368 ns、TNS 0；WHS +0.037 ns、THS 0 |
+| Bitstream | 已生成，目标 xc7a200tfbg676-1，9,730,777 字节 |
+| 上板 | 2026-10-25，组员明确反馈测试通过；本仓库未收录实体板照片和硬件下载日志 |
 
-## 创建工程
+汇总和源码哈希见 [docs/validation.json](docs/validation.json)。58 项全部通过时数码管应显示 `3A00003A`；上板反馈来自操作者，未将其表述为自动采集的硬件证据。
 
-在 `soc_verify/soc_bram/run_vivado/` 中使用 Vivado 2025.1 执行：
+时序结论对应既有 XDC。DRC 有 0 个错误、13 项警告，涉及配置电压属性及乘法 IP 的流水寄存器设置；另有 15 个输入端口缺少 input delay、71 个输出端口缺少 output delay。未降级这些检查或修改既有板级约束。实验报告和课程平台提交不在本次代码工作范围内。
 
-```tcl
-source create_project.tcl
+## 重建官方工程
+
+使用 Vivado 2025.1，在仓库根目录执行，安装路径按本机实际情况调整：
+
+```powershell
+& 'D:\2025.1\Vivado\bin\vivado.bat' -mode batch -source .\verification\run_vivado.tcl -tclargs sim
 ```
 
-确认工程包含 `csr.v` 及五份 IP，生成 IP Output Products 后再仿真。使用 exp13 自己的程序镜像和匹配参考轨迹；如重编译 func，明确使用 `make EXP=13`。
+脚本创建或打开 `soc_verify/soc_bram/run_vivado/project/loongson.xpr`，设置综合顶层 `soc_lite_top` 和仿真顶层 `tb_top`，生成 IP 输出文件并执行 Run All。检查日志中 n1～n58 全部 PASS，末尾有 `----PASS!!!`。
 
-本目录使用独立 Git 仓库和独立根提交，开发分支为 `exp13`，跟踪远程 `origin/exp13`。远程仓库为 [Zora-Jack/Architect](https://github.com/Zora-Jack/Architect/tree/exp13)，不继承 exp12 的提交历史。
+将末尾 `sim` 改为 `bit` 可重跑综合、实现并生成 bitstream；`all` 顺序执行仿真和 bitstream 生成；`prepare` 仅准备工程与 IP。`bit` 和 `all` 会重置本地生成的综合运行，不改动 RTL。生成工程、波形、回归输出和 bitstream 均被 Git 忽略。
+
+func 的预编译镜像和 golden trace 与提供的 exp13 环境一致。如需重编译，明确使用 `make EXP=13`，同步更新 RAM 初始化文件和参考轨迹。
+
+## 独立边界回归
+
+在仓库根目录执行：
+
+```powershell
+.\verification\run_csr.ps1
+python .\verification\run_edges.py
+```
+
+CSR 脚本可用 `-IcarusBin` 指定 Icarus 的 bin 目录，默认 `C:/iverilog/bin`；CPU 脚本使用同一路径。测试覆盖异常取消、故障地址、八路硬件中断和屏蔽、两路软件中断、除法执行期间到达中断、IE 更新边界，以及计数器前递和回绕。
+
+`ip_models.v` 只用于独立 Icarus 回归。官方功能仿真使用真实 Xilinx IP。计数器回绕用例在测试平台中设置接近回绕的计数值以缩短等待，生产 RTL 没有测试专用接口。
+
+先运行 `run_edges.py` 生成用例，再运行官方仿真生成 XSim 库，之后可复核相同用例：
+
+```powershell
+python .\verification\run_xsim_edges.py D:/2025.1/Vivado/bin
+```
+
+该脚本中的库名称对应当前 Vivado 2025.1 IP 版本。
