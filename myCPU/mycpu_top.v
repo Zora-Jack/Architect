@@ -2,10 +2,14 @@ module mycpu_top(
     input  wire        clk,
     input  wire        resetn,
     // inst sram interface
-    output wire [3:0]  inst_sram_we,
-    output wire        inst_sram_en,
+    output wire        inst_sram_req,
+    output wire        inst_sram_wr,
+    output wire [1:0]  inst_sram_size,
+    output wire [3:0]  inst_sram_wstrb,
     output wire [31:0] inst_sram_addr,
     output wire [31:0] inst_sram_wdata,
+    input  wire        inst_sram_addr_ok,
+    input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
     // data sram interface
     output wire [3:0]  data_sram_we,
@@ -178,6 +182,13 @@ function irq_control_csr;
     end
 endfunction
 
+wire        fetch_ready_go;
+wire        fetch_allowin;
+wire        fetch_redirect;
+wire        fetch_can_issue;
+wire        inst_addr_fire;
+
+reg         fetch_discard;
 wire        id_allowin;
 wire        id_ready_go;
 
@@ -271,32 +282,56 @@ wire fetch_fire;
 wire pre_if_adef;
 
 // ADEF 仍生成流水项，但不访问指令 RAM。
-assign fetch_fire = !reset && !stall && !pipeline_flush;
+assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_adef);
 assign pre_if_adef = (inst_sram_addr[1:0] != 2'b0);
-assign inst_sram_en    = fetch_fire && !pre_if_adef;
-assign inst_sram_we    = 4'b0;
+assign inst_sram_wr = 1'b0;
+assign inst_sram_size = 2'b10;
+assign inst_sram_wstrb = 4'b0000;
 assign inst_sram_addr  = br_taken ? br_target:pc;
 assign inst_sram_wdata = 32'b0;
+assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
 assign Inst            = if_id_inst;
 
 
+assign fetch_redirect = pipeline_flush || br_taken;
+assign fetch_ready_go = fetch_adef || fetch_buf_valid || inst_sram_data_ok;
+
+assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
+assign fetch_can_issue = !reset && !stall && !pipeline_flush 
+                            && !fetch_discard && fetch_allowin;
 always @(posedge clk) begin
     if (reset) begin
         pc            <= 32'h1c000000;
         fetch_pending <= 1'b0;
-    end
-    else if (pipeline_flush)begin
-        pc            <= redirect_pc;
-        fetch_pending <= 1'b0;
+        fetch_pc      <= 32'b0;
+        fetch_adef    <= 1'b0;
+        fetch_discard <= 1'b0;
     end
     else begin
-        fetch_pending <= fetch_fire;
+        if (pipeline_flush)
+            pc <= redirect_pc;
+        else if (fetch_fire)
+            pc <= inst_sram_addr + 32'd4;
+        else if (br_taken)
+            pc <= br_taken;
 
-        if (fetch_fire) begin
+        if (pipeline_flush)
+            fetch_pending <= 1'b0;
+        else if (br_taken)
+            fetch_pending <= fetch_fire;
+        else if (fetch_allowin)
+            fetch_pending <= fetch_fire;
+        
+        if (fetch_fire)begin
             fetch_pc <= inst_sram_addr;
             fetch_adef <= pre_if_adef;
-            pc       <= inst_sram_addr + 32'd4;
         end
+
+        if (inst_sram_data_ok)
+            fetch_discard <= 1'b0;
+        else if(fetch_redirect && fetch_pending && !fetch_adef && !fetch_buf_valid)
+            fetch_discard <= 1'b1;
+
     end
 end
 
