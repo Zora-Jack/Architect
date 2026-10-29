@@ -12,10 +12,14 @@ module mycpu_top(
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
     // data sram interface
-    output wire [3:0]  data_sram_we,
-    output wire        data_sram_en,
+    output wire        data_sram_req,
+    output wire        data_sram_wr,
+    output wire [1:0]  data_sram_size,
+    output wire [3:0]  data_sram_wstrb,
     output wire [31:0] data_sram_addr,
     output wire [31:0] data_sram_wdata,
+    input  wire        data_sram_addr_ok,
+    input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata,
     // trace debug interface
     output wire [31:0] debug_wb_pc,
@@ -148,6 +152,8 @@ wire        pipeline_flush;
 wire [31:0] redirect_pc;
 wire        mem_redirect_pending;
 wire        ex_store_allowed;
+wire        ex_is_mem;
+wire        data_addr_fire;
 wire        inst_break;
 wire        inst_rdcntvl_w;
 wire        inst_rdcntvh_w;
@@ -802,7 +808,7 @@ end
  * bug：alu_src1连接错误
  */
 
-assign ex_ready_go = !div_wait;
+assign ex_ready_go = !div_wait && (!ex_is_mem || ex_exception || data_addr_fire);
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 //提前取消会被异常冲刷的除法
 assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
@@ -860,6 +866,8 @@ assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
                   && alu_result[0]));
 assign ex_exception = id_ex_exception || ex_ale;
 assign ex_ecode = id_ex_exception ? id_ex_ecode : 6'h09;
+
+assign ex_is_mem = id_ex_res_from_mem || (|id_ex_mem_we);
 
 assign ex_to_mem_valid = id_ex_valid && ex_ready_go && !pipeline_flush;
 reg ex_mem_signed;
@@ -925,8 +933,14 @@ assign load_half = ex_mem_op_result[1]
                  ? data_sram_rdata[31:16]
                  : data_sram_rdata[15:0];
 
-assign data_sram_en    = ex_store_allowed && (id_ex_res_from_mem || (|id_ex_mem_we));
-assign data_sram_we    = ex_store_allowed?(id_ex_mem_we << op_result[1:0]):4'b0;
+assign data_sram_req   = ex_is_mem && ex_store_allowed && mem_allowin;
+assign data_addr_fire  = data_sram_req && data_sram_addr_ok;
+assign data_sram_wr    = |id_ex_mem_we;
+assign data_sram_size  = ((id_ex_mem_re_loc==4'b0001)||
+                            (id_ex_mem_we  ==4'b0001))?2'b00:
+                         ((id_ex_mem_re_loc==4'b0011)||
+                            (id_ex_mem_we  ==4'b0011))?2'b01:2'b10;
+assign data_sram_wstrb = ex_store_allowed ? (id_ex_mem_we<<op_result[1:0]):4'b0000;
 assign data_sram_addr  = op_result;
 // Replicate store data; byte write enables select the addressed lanes.
 assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
