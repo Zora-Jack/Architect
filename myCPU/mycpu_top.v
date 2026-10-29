@@ -153,6 +153,7 @@ wire [31:0] redirect_pc;
 wire        mem_redirect_pending;
 wire        ex_store_allowed;
 wire        ex_is_mem;
+wire        mem_load_wait;
 wire        data_addr_fire;
 wire        inst_break;
 wire        inst_rdcntvl_w;
@@ -391,7 +392,7 @@ reg id_ex_res_from_mem;
 reg ex_mem_res_from_mem;
 reg [31:0] ex_mem_op_result;
 assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
-                     && !br_load_wait && !csr_result_wait && !irq_csr_wait;
+                     && !mem_load_wait && !br_load_wait && !csr_result_wait && !irq_csr_wait;
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -975,8 +976,13 @@ assign stall_mem =
     ((rf_r1_used && (rf_raddr1 == ex_mem_dest)) ||
      (rf_r2_used && (rf_raddr2 == ex_mem_dest)));
 
-assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
-assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
+//ID 使用了 MEM 中尚未完成的 load 的结果，而且该源寄存器没有被更近的 EX 指令重新写入
+assign mem_load_wait = stall_mem && ex_mem_res_from_mem && !mem_ready_go
+                        &&((rf_r1_used && (rf_raddr1==ex_mem_dest) && !forward_ex_rj)||
+                            (rf_r2_used && (rf_raddr2==ex_mem_dest) && !forward_ex_rkd));
+
+assign forward_mem_rj = stall_mem && mem_to_wb_valid && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
+assign forward_mem_rkd = stall_mem && mem_to_wb_valid && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
 assign mem_ready_go = !ex_mem_mem_req || data_sram_data_ok;
 assign mem_to_wb_valid = ex_mem_valid && mem_ready_go && !pipeline_flush;
 assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn || ex_mem_exception);
