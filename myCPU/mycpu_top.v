@@ -151,7 +151,7 @@ wire        inst_rdcntid;
 wire        inst_counter;
 wire        has_int;
 wire [1:0]  current_plv;
-wire        id_adef;
+reg         id_adef;
 wire        id_exception;
 wire [5:0]  id_ecode;
 wire        irq_csr_wait;
@@ -258,6 +258,8 @@ reg [31:0] pc_reg;
 reg [31:0] fetch_pc;
 reg [31:0] fetch_buf_inst;
 reg [31:0] fetch_buf_pc;
+reg fetch_adef;
+reg fetch_buf_adef;
 reg [31:0] if_id_inst;
 reg fetch_pending;
 reg fetch_buf_valid;
@@ -266,9 +268,12 @@ reg id_ex_is_mul;
 reg id_ex_is_div;
 
 wire fetch_fire;
+wire pre_if_adef;
 
+// ADEF 仍生成流水项，但不访问指令 RAM。
 assign fetch_fire = !reset && !stall && !pipeline_flush;
-assign inst_sram_en    = fetch_fire;
+assign pre_if_adef = (inst_sram_addr[1:0] != 2'b0);
+assign inst_sram_en    = fetch_fire && !pre_if_adef;
 assign inst_sram_we    = 4'b0;
 assign inst_sram_addr  = br_taken ? br_target:pc;
 assign inst_sram_wdata = 32'b0;
@@ -289,6 +294,7 @@ always @(posedge clk) begin
 
         if (fetch_fire) begin
             fetch_pc <= inst_sram_addr;
+            fetch_adef <= pre_if_adef;
             pc       <= inst_sram_addr + 32'd4;
         end
     end
@@ -303,14 +309,16 @@ always @(posedge clk) begin
     end
     else if (fetch_pending) begin
         fetch_buf_valid <= 1'b1;
-        fetch_buf_inst  <= inst_sram_rdata;
+        fetch_buf_inst  <= fetch_adef ? 32'b0 : inst_sram_rdata;
         fetch_buf_pc    <= fetch_pc;
+        fetch_buf_adef  <= fetch_adef;
     end
 end
 
 always @(posedge clk) begin
     if (reset || br_taken || pipeline_flush) begin
         if_id_valid <= 1'b0;
+        id_adef <= 1'b0;
     end
     else if (id_allowin) begin
         if_id_valid <= fetch_buf_valid || fetch_pending;
@@ -318,10 +326,12 @@ always @(posedge clk) begin
         if (fetch_buf_valid) begin
             if_id_inst <= fetch_buf_inst;
             pc_reg     <= fetch_buf_pc;
+            id_adef    <= fetch_buf_adef;
         end
         else if (fetch_pending) begin
-            if_id_inst <= inst_sram_rdata;
+            if_id_inst <= fetch_adef ? 32'b0 : inst_sram_rdata;
             pc_reg     <= fetch_pc;
+            id_adef    <= fetch_adef;
         end
     end
 end
@@ -417,7 +427,6 @@ assign inst_rdcntvl_w = Inst[31:10] == 22'h000018 && rj == 5'b0 && rd != 5'b0;
 assign inst_rdcntvh_w = Inst[31:10] == 22'h000019 && rj == 5'b0;
 assign inst_counter = inst_rdcntvl_w || inst_rdcntvh_w;
 
-assign id_adef = (pc_reg[1:0] != 2'b0);
 assign id_exception = has_int || id_adef || inst_syscall || inst_break || !inst_valid_decode;
 assign id_ecode = has_int ? 6'h00 :
                   id_adef ? 6'h08 :
@@ -1010,3 +1019,4 @@ assign debug_wb_rf_wnum  = mem_wb_dest;
 assign debug_wb_rf_wdata = wb_result;
 
 endmodule
+
