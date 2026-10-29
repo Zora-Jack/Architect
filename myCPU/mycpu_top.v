@@ -886,12 +886,15 @@ reg        ex_mem_ertn;
 reg        ex_mem_exception;
 reg [5:0]  ex_mem_ecode;
 reg [31:0] ex_mem_vaddr;
+reg        ex_mem_mem_req;
 always @(posedge clk)begin
     if (reset || pipeline_flush) begin
         ex_mem_valid <= 1'b0;
+        ex_mem_mem_req <= 1'b0;
     end
     else if (mem_allowin)begin
         ex_mem_valid <= ex_to_mem_valid;
+        ex_mem_mem_req <= ex_to_mem_valid && data_addr_fire;
     end
     if (ex_to_mem_valid && mem_allowin)begin
         ex_mem_is_csr <= id_ex_is_csr;
@@ -974,7 +977,7 @@ assign stall_mem =
 
 assign forward_mem_rj = stall_mem && (rf_r1_used && (rf_raddr1 == ex_mem_dest));
 assign forward_mem_rkd = stall_mem && (rf_r2_used && (rf_raddr2 == ex_mem_dest));
-assign mem_ready_go = 1'b1;
+assign mem_ready_go = !ex_mem_mem_req || data_sram_data_ok;
 assign mem_to_wb_valid = ex_mem_valid && mem_ready_go && !pipeline_flush;
 assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn || ex_mem_exception);
 
