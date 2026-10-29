@@ -741,6 +741,8 @@ wire div_start;
 wire div_done;
 wire div_wait;
 reg div_sent;
+reg div_result_valid;
+reg [31:0] div_result_buf;
 wire [3:0] mem_we_loc;
 wire mem_signed;
 wire [3:0] mem_re_loc;
@@ -789,22 +791,35 @@ always @(posedge clk) begin
     end
     if (reset || pipeline_flush) begin
         id_ex_valid <= 1'b0;
-        div_sent <= 1'b0;
     end
-    else begin
-        if (div_start)begin
-                div_sent <= 1'b1;
-            end
-        else if (div_done)begin
-            div_sent <= 1'b0;
-        end
-        if (ex_allowin)begin
+    else if (ex_allowin)begin
             id_ex_valid <= id_to_ex_valid;
-        end
     end
 end
 
+always @(posedge clk) begin
+    if (reset || pipeline_flush)begin
+        div_sent         <= 1'b0;
+        div_result_valid <= 1'b0;
+        div_result_buf   <= 32'b0;
+    end
+    else if (ex_allowin)begin
+        div_sent         <= 1'b0;
+        div_result_valid <= 1'b0;
+    end
 
+    else begin
+        if (div_start)
+            div_sent <=1'b1;
+
+        if (id_ex_valid && id_ex_is_div
+            && div_done && !div_result_valid)begin
+                div_result_valid <= 1'b1;
+                div_result_buf   <= (id_ex_div_op[1] | id_ex_div_op[3]) ?
+                    div_product[31:0] : div_product[71:40];
+            end        
+    end
+end
 /* answer
  * bug：alu_src1连接错误
  */
@@ -827,8 +842,9 @@ div_ip u_div_ip(
     .m_axis_dout_tdata(div_product)
 );
 
-assign div_wait = id_ex_valid && id_ex_is_div && !div_done;
-assign div_result = (id_ex_div_op[1] | id_ex_div_op[3]) ?
+assign div_wait = id_ex_valid && id_ex_is_div && !div_done && !div_result_valid;
+assign div_result = div_result_valid?div_result_buf:
+                    (id_ex_div_op[1] | id_ex_div_op[3]) ?
                     div_product[31:0] : div_product[71:40];
 
 mul_ip u_mul_ip(
