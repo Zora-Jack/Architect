@@ -284,6 +284,7 @@ wire pre_if_adef;
 // ADEF 仍生成流水项，但不访问指令 RAM。
 assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_adef);
 assign pre_if_adef = (inst_sram_addr[1:0] != 2'b0);
+assign inst_sram_req = fetch_can_issue && !pre_if_adef;
 assign inst_sram_wr = 1'b0;
 assign inst_sram_size = 2'b10;
 assign inst_sram_wstrb = 4'b0000;
@@ -294,7 +295,7 @@ assign Inst            = if_id_inst;
 
 
 assign fetch_redirect = pipeline_flush || br_taken;
-assign fetch_ready_go = fetch_adef || fetch_buf_valid || inst_sram_data_ok;
+assign fetch_ready_go = !fetch_discard && (fetch_adef || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
 assign fetch_can_issue = !reset && !stall && !pipeline_flush 
@@ -313,7 +314,7 @@ always @(posedge clk) begin
         else if (fetch_fire)
             pc <= inst_sram_addr + 32'd4;
         else if (br_taken)
-            pc <= br_taken;
+            pc <= br_target;
 
         if (pipeline_flush)
             fetch_pending <= 1'b0;
@@ -336,13 +337,15 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (reset || br_taken || pipeline_flush) begin
+    if (reset || fetch_redirect) begin
         fetch_buf_valid <= 1'b0;
     end
     else if (id_allowin) begin
         fetch_buf_valid <= 1'b0;
     end
-    else if (fetch_pending) begin
+    else if (fetch_pending
+            && fetch_ready_go
+            && !fetch_buf_valid) begin
         fetch_buf_valid <= 1'b1;
         fetch_buf_inst  <= fetch_adef ? 32'b0 : inst_sram_rdata;
         fetch_buf_pc    <= fetch_pc;
@@ -351,23 +354,29 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (reset || br_taken || pipeline_flush) begin
+    if (reset || fetch_redirect) begin
         if_id_valid <= 1'b0;
         id_adef <= 1'b0;
     end
     else if (id_allowin) begin
-        if_id_valid <= fetch_buf_valid || fetch_pending;
+        if_id_valid <= fetch_pending && fetch_ready_go;
 
-        if (fetch_buf_valid) begin
-            if_id_inst <= fetch_buf_inst;
-            pc_reg     <= fetch_buf_pc;
-            id_adef    <= fetch_buf_adef;
+        if (fetch_pending && fetch_ready_go) begin
+            if (fetch_buf_valid)begin
+                if_id_inst <= fetch_buf_inst;
+                pc_reg     <= fetch_buf_pc;
+                id_adef    <= fetch_buf_adef;
+            end
+            else begin
+                if_id_inst <= fetch_adef ? 32'b0 : inst_sram_rdata;
+                pc_reg     <= fetch_pc;
+                id_adef    <= fetch_adef;
+            end
         end
-        else if (fetch_pending) begin
-            if_id_inst <= fetch_adef ? 32'b0 : inst_sram_rdata;
-            pc_reg     <= fetch_pc;
-            id_adef    <= fetch_adef;
+        else begin
+            id_adef        <= 1'b0;
         end
+        
     end
 end
 
