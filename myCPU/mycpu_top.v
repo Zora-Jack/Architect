@@ -960,8 +960,8 @@ assign data_sram_size  = ((id_ex_mem_re_loc==4'b0001)||
                             (id_ex_mem_we  ==4'b0001))?2'b00:
                          ((id_ex_mem_re_loc==4'b0011)||
                             (id_ex_mem_we  ==4'b0011))?2'b01:2'b10;
-assign data_sram_wstrb = ex_store_allowed ? (id_ex_mem_we<<op_result[1:0]):4'b0000;
-assign data_sram_addr  = op_result;
+assign data_sram_wstrb = ex_store_allowed ? (id_ex_mem_we<<alu_result[1:0]):4'b0000;
+assign data_sram_addr  = alu_result;
 // Replicate store data; byte write enables select the addressed lanes.
 assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
                          (id_ex_mem_we == 4'b0011) ? {2{id_ex_rkd_value[15:0]}} :
