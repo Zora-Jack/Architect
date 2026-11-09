@@ -2,7 +2,7 @@
 module mycpu_top(
     input  wire        aclk,
     input  wire        aresetn,
-        // AR：CPU 发读地址
+    // AR：CPU 发读地址
     output wire [3:0]  arid,
     output wire [31:0] araddr,
     output wire [7:0]  arlen,
