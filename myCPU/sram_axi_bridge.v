@@ -77,6 +77,8 @@ localparam [1:0] L_IDLE = 2'b00;
 localparam [1:0] L_WAIT = 2'b01;
 localparam [1:0] L_RESP = 2'b10;
 localparam [1:0] S_IDLE = 2'b00;
+localparam [1:0] S_WAIT = 2'b01;
+localparam [1:0] S_RESP = 2'b10;
 
 // Fixed AXI attributes for single-beat accesses (Table 8.4).
 assign arlen   = 8'd0;
@@ -97,14 +99,21 @@ assign wlast   = 1'b1;
 
 reg [1:0] inst_state;
 reg [1:0] load_state;
+reg [1:0] store_state;
 reg [31:0] inst_hold_addr;
 reg [1:0]  inst_hold_size;
 reg [31:0] inst_rdata_reg;
 reg [31:0] load_rdata_reg;
 reg [3:0]  arid_reg;
 reg [31:0] araddr_reg;
+reg [31:0] awaddr_reg;
 reg [2:0]  arsize_reg;
+reg [2:0]  awsize_reg;
 reg        arvalid_reg;
+reg        awvalid_reg;
+reg [31:0] wdata_reg;
+reg [3:0]  wstrb_reg;
+reg        wvalid_reg;
 
 
 
@@ -116,16 +125,23 @@ assign inst_sram_data_ok = (inst_state==I_RESP);
 assign inst_sram_rdata = inst_rdata_reg;
 
 wire take_inst = inst_sram_req && inst_sram_addr_ok;
-wire take_load = data_sram_req && data_sram_addr_ok;
+wire take_data = data_sram_req && data_sram_addr_ok;
+wire take_load = take_data && !data_sram_wr;
+wire take_store = take_data && data_sram_wr;
+wire write_pending = (store_state==S_WAIT);
 wire load_slot_free = (load_state==L_IDLE) || (load_state==L_RESP);
+wire data_slot_free = load_slot_free && !write_pending;
 
-assign data_sram_addr_ok = aresetn && !data_sram_wr && !arvalid_reg && load_slot_free;
-assign data_sram_data_ok = (load_state==L_RESP);
+
+
+assign data_sram_addr_ok = aresetn && data_slot_free && (data_sram_wr || !arvalid_reg);
+assign data_sram_data_ok = (load_state==L_RESP) || (store_state==S_RESP);
 
 assign data_sram_rdata = load_rdata_reg;
 
 
 assign rready = 1'b1;
+assign bready = 1'b1;
 
 always @(posedge aclk) begin
     if (!aresetn) begin
@@ -155,7 +171,34 @@ always @(posedge aclk) begin
 end
 
 // A held address and a new fetch share the same AR grant.
-wire issue_inst = !arvalid_reg && !take_load && ((inst_state == I_HOLD) || take_inst);
+wire issue_inst = !arvalid_reg && !write_pending && !take_data && ((inst_state == I_HOLD) || take_inst);
+
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        store_state <= S_IDLE;
+    end else begin
+        case (store_state)
+            S_IDLE: begin
+                if (take_store)
+                    store_state <= S_WAIT;
+            end
+
+            S_WAIT: begin
+                if (bvalid && bready) begin
+                    store_state     <= S_RESP;
+                end
+            end
+
+            S_RESP: begin
+                // Complete this store and optionally accept the next store.
+                store_state <= take_store ? S_WAIT : S_IDLE;
+            end
+
+            default: store_state <= S_IDLE;
+        endcase
+    end
+end
+
 
 always @(posedge aclk) begin
     if (!aresetn) begin
@@ -211,10 +254,35 @@ always @(posedge aclk) begin
     end
 end
 
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        awvalid_reg <= 1'b0;
+        wvalid_reg  <= 1'b0;
+    end else if (take_store) begin
+        awaddr_reg  <= data_sram_addr;
+        awsize_reg  <= {1'b0, data_sram_size};
+        awvalid_reg <= 1'b1;
+
+        wdata_reg   <= data_sram_wdata;
+        wstrb_reg   <= data_sram_wstrb;
+        wvalid_reg  <= 1'b1;
+    end else begin
+        if (awvalid_reg && awready)
+            awvalid_reg <= 1'b0;
+        if (wvalid_reg && wready)
+            wvalid_reg <= 1'b0;
+    end
+end
+
 assign arid = arid_reg;
 assign araddr = araddr_reg;
 assign arsize = arsize_reg;
 assign arvalid = arvalid_reg;
-
+assign awaddr = awaddr_reg;
+assign awsize = awsize_reg;
+assign awvalid = awvalid_reg;
+assign wdata = wdata_reg;
+assign wstrb = wstrb_reg;
+assign wvalid = wvalid_reg;
 
 endmodule
