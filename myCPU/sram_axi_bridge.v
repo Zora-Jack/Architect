@@ -73,6 +73,10 @@ localparam [1:0] I_IDLE = 2'b00;
 localparam [1:0] I_HOLD = 2'b01;
 localparam [1:0] I_WAIT = 2'b10;
 localparam [1:0] I_RESP = 2'b11;
+localparam [1:0] L_IDLE = 2'b00;
+localparam [1:0] L_WAIT = 2'b01;
+localparam [1:0] L_RESP = 2'b10;
+localparam [1:0] S_IDLE = 2'b00;
 
 // Fixed AXI attributes for single-beat accesses (Table 8.4).
 assign arlen   = 8'd0;
@@ -92,8 +96,11 @@ assign wid     = 4'd1;
 assign wlast   = 1'b1;
 
 reg [1:0] inst_state;
+reg [1:0] load_state;
 reg [31:0] inst_hold_addr;
+reg [1:0]  inst_hold_size;
 reg [31:0] inst_rdata_reg;
+reg [31:0] load_rdata_reg;
 reg [3:0]  arid_reg;
 reg [31:0] araddr_reg;
 reg [2:0]  arsize_reg;
@@ -109,36 +116,99 @@ assign inst_sram_data_ok = (inst_state==I_RESP);
 assign inst_sram_rdata = inst_rdata_reg;
 
 wire take_inst = inst_sram_req && inst_sram_addr_ok;
+wire take_load = data_sram_req && data_sram_addr_ok;
+wire load_slot_free = (load_state==L_IDLE) || (load_state==L_RESP);
+
+assign data_sram_addr_ok = aresetn && !data_sram_wr && !arvalid_reg && load_slot_free;
+assign data_sram_data_ok = (load_state==L_RESP);
+
+assign data_sram_rdata = load_rdata_reg;
+
 
 assign rready = 1'b1;
 
 always @(posedge aclk) begin
-    if (!aresetn)begin
+    if (!aresetn) begin
+        load_state <= L_IDLE;
+    end else begin
+        case (load_state)
+            L_IDLE: begin
+                if (take_load)
+                    load_state <= L_WAIT;
+            end
+
+            L_WAIT: begin
+                if (rvalid && rready && rid == 4'd1) begin
+                    load_rdata_reg <= rdata;
+                    load_state     <= L_RESP;
+                end
+            end
+
+            L_RESP: begin
+                // Deliver the old result and optionally accept the next load.
+                load_state <= take_load ? L_WAIT : L_IDLE;
+            end
+
+            default: load_state <= L_IDLE;
+        endcase
+    end
+end
+
+// A held address and a new fetch share the same AR grant.
+wire issue_inst = !arvalid_reg && !take_load && ((inst_state == I_HOLD) || take_inst);
+
+always @(posedge aclk) begin
+    if (!aresetn) begin
         inst_state <= I_IDLE;
+    end else begin
+        case (inst_state)
+            I_IDLE, I_RESP: begin
+                if (take_inst) begin
+                    if (issue_inst) begin
+                        inst_state <= I_WAIT;
+                    end else begin
+                        inst_hold_addr <= inst_sram_addr;
+                        inst_hold_size <= inst_sram_size;
+                        inst_state     <= I_HOLD;
+                    end
+                end else begin
+                    inst_state <= I_IDLE;
+                end
+            end
+
+            I_HOLD: begin
+                if (issue_inst)
+                    inst_state <= I_WAIT;
+            end
+
+            I_WAIT: begin
+                if (rvalid && rready && rid == 4'd0) begin
+                    inst_rdata_reg <= rdata;
+                    inst_state     <= I_RESP;
+                end
+            end
+
+            default: inst_state <= I_IDLE;
+        endcase
+    end
+end
+
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        arvalid_reg <= 1'b0;
+    end else if (take_load) begin
+        arid_reg    <= 4'd1;
+        araddr_reg  <= data_sram_addr;
+        arsize_reg  <= {1'b0, data_sram_size};
+        arvalid_reg <= 1'b1;
+    end else if (issue_inst) begin
+        arid_reg    <= 4'd0;
+        araddr_reg  <= (inst_state == I_HOLD) ? inst_hold_addr : inst_sram_addr;
+        arsize_reg  <= {1'b0, (inst_state == I_HOLD) ? inst_hold_size : inst_sram_size};
+        arvalid_reg <= 1'b1;
+    end else if (arvalid_reg && arready) begin
         arvalid_reg <= 1'b0;
     end
-    else begin
-        if (take_inst)begin
-            arid_reg <= 4'b0000;
-            araddr_reg <= inst_sram_addr;
-            arsize_reg <= {1'b0,inst_sram_size};
-            arvalid_reg <= 1'b1;
-        end
-        else if(arvalid_reg && arready)begin
-            arvalid_reg <= 1'b0;
-        end
-        if (take_inst)begin
-            inst_state <= I_WAIT;
-        end
-        else if(inst_state==I_WAIT && rvalid && rready && rid == 4'b0)begin
-            inst_rdata_reg <= rdata;
-            inst_state <= I_RESP;
-        end
-        else if (inst_state == I_RESP)begin
-            inst_state <= I_IDLE;
-        end
-    end
-    
 end
 
 assign arid = arid_reg;
