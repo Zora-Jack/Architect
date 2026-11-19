@@ -1,0 +1,12 @@
+.vscode/
+.Xil/
+/run_vivado/project/
+/run_vivado/dfx_runtime.txt
+xsim.dir/
+*.jou
+*.log
+*.pb
+*.str
+*.wdb
+*.vcd
+*.bit
