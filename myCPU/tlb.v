@@ -96,6 +96,7 @@ reg   tlb_v1 [TLBNUM-1:0];
 //查找
 wire [TLBNUM-1:0] match0 ;
 wire [TLBNUM-1:0] match1 ;
+wire [TLBNUM-1:0] invt_match;
 
 
 genvar i;
@@ -124,11 +125,21 @@ assign s0_index[3] = match0[8] | match0[9] | match0[10] | match0[11]
 genvar j;
 generate
     for (j = 0; j < TLBNUM; j = j + 1) begin : gen_tlb_match1
+        wire cond1=(tlb_g[j]==0);
+        wire cond2=(tlb_g[j]==1);
+        wire cond3=(tlb_asid[j]==s1_asid);
+        wire cond4=(tlb_vppn[j][18:9]==s1_vppn[18:9]&&
+                    (tlb_ps4MB[j]||(tlb_vppn[j][8:0]==s1_vppn[8:0])));
         assign match1[j] =
             tlb_e[j]
-            && (tlb_g[j] || (s1_asid == tlb_asid[j]))
-            && (s1_vppn[18:9] == tlb_vppn[j][18:9])
-            && (tlb_ps4MB[j] || (s1_vppn[8:0] == tlb_vppn[j][8:0]));
+            && (cond2 || cond3) && cond4;
+        assign invt_match[j] =
+               (invtlb_op == 5'd0) || (invtlb_op == 5'd1)
+            || ((invtlb_op == 5'd2) && cond2)
+            || ((invtlb_op == 5'd3) && cond1)
+            || ((invtlb_op == 5'd4) && cond1 && cond3)
+            || ((invtlb_op == 5'd5) && cond1 && cond3 && cond4)
+            || ((invtlb_op == 5'd6) && (cond2 || cond3) && cond4);
     end
 endgenerate
 
@@ -182,7 +193,9 @@ always @(posedge clk) begin
         tlb_mat1[w_index] <= w_mat1;
         tlb_d1[w_index]   <= w_d1;
         tlb_v1[w_index]   <= w_v1;
-
+    end
+    else if (invtlb_valid)begin
+        tlb_e             <= tlb_e & ~invt_match;
     end
 end
 
