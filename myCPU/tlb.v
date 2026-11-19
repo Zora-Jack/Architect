@@ -93,6 +93,55 @@ reg [ 1:0] tlb_mat1 [TLBNUM-1:0];
 reg   tlb_d1 [TLBNUM-1:0];
 reg   tlb_v1 [TLBNUM-1:0];
 
+//查找
+wire [TLBNUM-1:0] match0 ;
+wire [TLBNUM-1:0] match1 ;
+
+
+genvar i;
+generate
+    for (i = 0; i < TLBNUM; i = i + 1) begin : gen_tlb_match0
+        assign match0[i] =
+            tlb_e[i]
+            && (tlb_g[i] || (s0_asid == tlb_asid[i]))
+            && (s0_vppn[18:9] == tlb_vppn[i][18:9])
+            && (tlb_ps4MB[i] || (s0_vppn[8:0] == tlb_vppn[i][8:0]));
+    end
+endgenerate
+
+assign s0_found = |match0;
+
+// 16 槽独热编码：每一位汇总槽号对应位为 1 的命中项。
+assign s0_index[0] = match0[1] | match0[3] | match0[5] | match0[7]
+                   | match0[9] | match0[11] | match0[13] | match0[15];
+assign s0_index[1] = match0[2] | match0[3] | match0[6] | match0[7]
+                   | match0[10] | match0[11] | match0[14] | match0[15];
+assign s0_index[2] = match0[4] | match0[5] | match0[6] | match0[7]
+                   | match0[12] | match0[13] | match0[14] | match0[15];
+assign s0_index[3] = match0[8] | match0[9] | match0[10] | match0[11]
+                   | match0[12] | match0[13] | match0[14] | match0[15];
+
+genvar j;
+generate
+    for (j = 0; j < TLBNUM; j = j + 1) begin : gen_tlb_match1
+        assign match1[j] =
+            tlb_e[j]
+            && (tlb_g[j] || (s1_asid == tlb_asid[j]))
+            && (s1_vppn[18:9] == tlb_vppn[j][18:9])
+            && (tlb_ps4MB[j] || (s1_vppn[8:0] == tlb_vppn[j][8:0]));
+    end
+endgenerate
+
+assign s1_found = |match1;
+
+assign s1_index[0] = match1[1] | match1[3] | match1[5] | match1[7]
+                   | match1[9] | match1[11] | match1[13] | match1[15];
+assign s1_index[1] = match1[2] | match1[3] | match1[6] | match1[7]
+                   | match1[10] | match1[11] | match1[14] | match1[15];
+assign s1_index[2] = match1[4] | match1[5] | match1[6] | match1[7]
+                   | match1[12] | match1[13] | match1[14] | match1[15];
+assign s1_index[3] = match1[8] | match1[9] | match1[10] | match1[11]
+                   | match1[12] | match1[13] | match1[14] | match1[15];
 
 // 写口：在时钟上升沿，将整条表项写入 w_index 指定的槽
 always @(posedge clk) begin
