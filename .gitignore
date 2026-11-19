@@ -10,3 +10,7 @@ xsim.dir/
 *.wdb
 *.vcd
 *.bit
+
+# Keep IP configurations and ignore Vivado-generated output products.
+/rtl/xilinx_ip/*
+!/rtl/xilinx_ip/*.xci
