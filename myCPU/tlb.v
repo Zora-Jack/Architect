@@ -143,6 +143,24 @@ assign s1_index[2] = match1[4] | match1[5] | match1[6] | match1[7]
 assign s1_index[3] = match1[8] | match1[9] | match1[10] | match1[11]
                    | match1[12] | match1[13] | match1[14] | match1[15];
 
+wire s0_large = tlb_ps4MB[s0_index];
+assign s0_ps  = s0_large ? 6'd21 : 6'd12;
+wire s0_is_1  = s0_large ? s0_vppn[8] : s0_va_bit12;
+assign s0_ppn = s0_is_1  ? tlb_ppn1[s0_index] : tlb_ppn0[s0_index];
+assign s0_plv = s0_is_1  ? tlb_plv1[s0_index] : tlb_plv0[s0_index];
+assign s0_mat = s0_is_1  ? tlb_mat1[s0_index] : tlb_mat0[s0_index];
+assign s0_d   = s0_is_1  ? tlb_d1[s0_index]   : tlb_d0[s0_index];
+assign s0_v   = s0_is_1  ? tlb_v1[s0_index]   : tlb_v0[s0_index];
+
+wire s1_large = tlb_ps4MB[s1_index];
+assign s1_ps  = s1_large ? 6'd21 : 6'd12;
+wire s1_is_1  = s1_large ? s1_vppn[8] : s1_va_bit12;
+assign s1_ppn = s1_is_1  ? tlb_ppn1[s1_index] : tlb_ppn0[s1_index];
+assign s1_plv = s1_is_1  ? tlb_plv1[s1_index] : tlb_plv0[s1_index];
+assign s1_mat = s1_is_1  ? tlb_mat1[s1_index] : tlb_mat0[s1_index];
+assign s1_d   = s1_is_1  ? tlb_d1[s1_index]   : tlb_d0[s1_index];
+assign s1_v   = s1_is_1  ? tlb_v1[s1_index]   : tlb_v0[s1_index];
+
 // 写口：在时钟上升沿，将整条表项写入 w_index 指定的槽
 always @(posedge clk) begin
     if (we) begin
