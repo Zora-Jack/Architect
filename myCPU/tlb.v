@@ -73,4 +73,69 @@ module tlb
     output wire                       r_v1
 );
 
+
+reg [TLBNUM-1:0] tlb_e;
+reg [TLBNUM-1:0] tlb_ps4MB; //pagesize 1:4MB, 0:4KB
+
+reg [ 18:0] tlb_vppn [TLBNUM-1:0];
+reg [ 9:0] tlb_asid [TLBNUM-1:0];
+reg   tlb_g [TLBNUM-1:0];
+
+reg [ 19:0] tlb_ppn0 [TLBNUM-1:0];
+reg [ 1:0] tlb_plv0 [TLBNUM-1:0];
+reg [ 1:0] tlb_mat0 [TLBNUM-1:0];
+reg   tlb_d0 [TLBNUM-1:0];
+reg   tlb_v0 [TLBNUM-1:0];
+
+reg [ 19:0] tlb_ppn1 [TLBNUM-1:0];
+reg [ 1:0] tlb_plv1 [TLBNUM-1:0];
+reg [ 1:0] tlb_mat1 [TLBNUM-1:0];
+reg   tlb_d1 [TLBNUM-1:0];
+reg   tlb_v1 [TLBNUM-1:0];
+
+
+// 写口：在时钟上升沿，将整条表项写入 w_index 指定的槽
+always @(posedge clk) begin
+    if (we) begin
+        tlb_e[w_index]    <= w_e;
+        tlb_ps4MB[w_index]<= (w_ps==6'd21);
+        tlb_vppn[w_index] <= w_vppn;
+        tlb_asid[w_index] <= w_asid;
+        tlb_g[w_index]    <= w_g;
+
+
+        tlb_ppn0[w_index] <= w_ppn0;
+        tlb_plv0[w_index] <= w_plv0;
+        tlb_mat0[w_index] <= w_mat0;
+        tlb_d0[w_index]   <= w_d0;
+        tlb_v0[w_index]   <= w_v0;
+
+        tlb_ppn1[w_index] <= w_ppn1;
+        tlb_plv1[w_index] <= w_plv1;
+        tlb_mat1[w_index] <= w_mat1;
+        tlb_d1[w_index]   <= w_d1;
+        tlb_v1[w_index]   <= w_v1;
+
+    end
+end
+
+// 读口：组合读出 r_index 指定槽的整条表项
+assign r_e    = tlb_e[r_index];
+assign r_vppn = tlb_vppn[r_index];
+assign r_ps   = tlb_ps4MB[r_index] ? 6'd21 : 6'd12;
+assign r_asid = tlb_asid[r_index];
+assign r_g    = tlb_g[r_index];
+
+assign r_ppn0 = tlb_ppn0[r_index];
+assign r_plv0 = tlb_plv0[r_index];
+assign r_mat0 = tlb_mat0[r_index];
+assign r_d0   = tlb_d0[r_index];
+assign r_v0   = tlb_v0[r_index];
+
+assign r_ppn1 = tlb_ppn1[r_index];
+assign r_plv1 = tlb_plv1[r_index];
+assign r_mat1 = tlb_mat1[r_index];
+assign r_d1   = tlb_d1[r_index];
+assign r_v1   = tlb_v1[r_index];
+
 endmodule
