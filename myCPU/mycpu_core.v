@@ -47,6 +47,12 @@ wire        inst_syscall;
 wire        inst_ertn;
 wire        id_refetch;
 wire        inst_tlbwr;
+wire        inst_invtlb;
+wire [4:0]  id_invtlb_op;
+wire        ex_invtlb_valid;
+wire [4:0]  ex_invtlb_op;
+wire [9:0]  ex_invtlb_asid;
+wire [18:0] ex_invtlb_vppn;
 wire        inst_tlbsrch;
 wire        inst_tlbfill;
 wire        inst_tlbrd;
@@ -303,12 +309,18 @@ id_stage u_id_stage (
     .mem_re_loc(mem_re_loc),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_invtlb(inst_invtlb),
+    .id_invtlb_op(id_invtlb_op),
     .inst_tlbsrch(inst_tlbsrch),
     .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd)
 );
 
 ex_stage u_ex_stage (
+    .ex_invtlb_valid(ex_invtlb_valid),
+    .ex_invtlb_op(ex_invtlb_op),
+    .ex_invtlb_asid(ex_invtlb_asid),
+    .ex_invtlb_vppn(ex_invtlb_vppn),
     .tlbsrch_csr_busy(tlbsrch_csr_busy),
     .tlb_fill_index(tlb_fill_index),
     .clk(clk),
@@ -327,6 +339,8 @@ ex_stage u_ex_stage (
     .inst_ertn(inst_ertn),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_invtlb(inst_invtlb),
+    .id_invtlb_op(id_invtlb_op),
     .inst_tlbsrch(inst_tlbsrch),
     .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd),
@@ -572,9 +586,9 @@ assign tlb_write_index = tlb_fill_we ? tlb_fill_index : tlb_index;
 tlb u_tlb (
     .clk(clk),
     .s0_vppn(19'b0), .s0_va_bit12(1'b0), .s0_asid(10'b0),
-    .s1_vppn(tlb_vppn), .s1_va_bit12(1'b0), .s1_asid(tlb_asid),
+    .s1_vppn(ex_invtlb_valid ? ex_invtlb_vppn : tlb_vppn), .s1_va_bit12(1'b0), .s1_asid(ex_invtlb_valid ? ex_invtlb_asid : tlb_asid),
     .s1_found(tlbsrch_found), .s1_index(tlbsrch_index),
-    .invtlb_valid(1'b0), .invtlb_op(5'b0),
+    .invtlb_valid(ex_invtlb_valid), .invtlb_op(ex_invtlb_op),
     .we(tlb_we),
     .w_index(tlb_write_index),
     .w_e(tlb_entry_e),

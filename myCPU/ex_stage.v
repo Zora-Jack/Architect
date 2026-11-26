@@ -40,6 +40,8 @@ module ex_stage(
     input  wire [3:0]  mem_re_loc,
     input  wire        id_refetch,
     input  wire        inst_tlbwr,
+    input  wire        inst_invtlb,
+    input  wire [4:0]  id_invtlb_op,
     input  wire        inst_tlbsrch,
     input  wire        tlbsrch_csr_busy,
     input  wire        inst_tlbfill,
@@ -80,6 +82,10 @@ module ex_stage(
     output reg        id_ex_refetch,
     output reg        id_ex_tlbwr,
     output wire [3:0] tlb_fill_index,
+    output wire       ex_invtlb_valid,
+    output wire [4:0] ex_invtlb_op,
+    output wire [9:0] ex_invtlb_asid,
+    output wire [18:0] ex_invtlb_vppn,
     output reg        id_ex_tlbsrch,
     output reg        id_ex_tlbfill,
     output reg        id_ex_tlbrd
@@ -88,6 +94,8 @@ module ex_stage(
 wire        ex_store_allowed;
 wire        ex_is_mem;
 wire        ex_ale;
+reg        id_ex_invtlb;
+reg [4:0]  id_ex_invtlb_op;
 reg [63:0] stable_counter;
 wire        ex_ready_go;
 wire [65:0] mul_product;
@@ -134,6 +142,8 @@ always @(posedge clk) begin
         id_ex_ertn <= inst_ertn;
         id_ex_refetch<= id_refetch;
         id_ex_tlbwr<= inst_tlbwr;
+        id_ex_invtlb    <= inst_invtlb;
+        id_ex_invtlb_op <= id_invtlb_op;
         id_ex_tlbsrch <= inst_tlbsrch;
         id_ex_tlbfill<= inst_tlbfill;
         id_ex_tlbrd<= inst_tlbrd;
@@ -261,4 +271,8 @@ assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
                          (id_ex_mem_we == 4'b0011) ? {2{id_ex_rkd_value[15:0]}} :
                                                    id_ex_rkd_value;
 
+assign ex_invtlb_asid = id_ex_alu_src1[9:0];
+assign ex_invtlb_vppn = id_ex_rkd_value[31:13];
+assign ex_invtlb_op = id_ex_invtlb_op;
+assign ex_invtlb_valid = id_ex_invtlb && ex_to_mem_valid && mem_allowin && !reset && !ex_exception && !id_ex_refetch && !mem_redirect_pending;
 endmodule

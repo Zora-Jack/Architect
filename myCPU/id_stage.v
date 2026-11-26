@@ -79,6 +79,8 @@ module id_stage(
     output wire [3:0]  mem_re_loc,
     output wire        id_refetch,
     output wire        inst_tlbwr,
+    output wire        inst_invtlb,
+    output wire [4:0]  id_invtlb_op,
     output wire        inst_tlbsrch,
     output wire        inst_tlbfill,
     output wire        inst_tlbrd
@@ -329,6 +331,8 @@ assign inst_tlbrd  = Inst==32'h0648_2C00;
 assign inst_break = Inst[31:15] == 17'h00054;
 assign inst_tlbfill = Inst==32'h0648_3400;
 assign inst_tlbsrch = Inst==32'h0648_2800;
+assign id_invtlb_op = Inst[4:0];
+assign inst_invtlb = ((Inst & 32'hFFFF_8000)==32'h0649_8000) && (id_invtlb_op <= 5'd6);
 // rdcntid 与 rdcntvl.w 共用操作码，目的寄存器位于 rj。
 assign inst_rdcntid = Inst[31:10] == 22'h000018 && rd == 5'b0;
 assign inst_rdcntvl_w = Inst[31:10] == 22'h000018 && rj == 5'b0 && rd != 5'b0;
@@ -384,9 +388,9 @@ assign inst_valid_decode =
     inst_ld | inst_st |
     inst_cond_br | inst_jirl | inst_b | inst_bl|
     inst_csr | inst_syscall | inst_ertn | inst_break | inst_counter | inst_rdcntid|
-    inst_tlbwr | inst_tlbrd | inst_tlbfill | inst_tlbsrch;
+    inst_tlbwr | inst_tlbrd | inst_tlbfill | inst_tlbsrch | inst_invtlb;
 
-assign id_changes_mmu = inst_tlbwr || inst_tlbrd || inst_tlbfill || (id_csr_we && id_csr_num==14'h0018);
+assign id_changes_mmu = inst_tlbwr || inst_tlbrd || inst_tlbfill || inst_invtlb || (id_csr_we && id_csr_num==14'h0018);
 assign id_fire = id_to_ex_valid && ex_allowin;
 assign id_refetch = if_id_valid && refetch_pending;
 
@@ -442,13 +446,13 @@ assign rf_r1_used =
     is_mul | is_div |
     inst_ld | inst_st |
     inst_cond_br | inst_jirl |
-    inst_csrxchg;
+    inst_csrxchg | (inst_invtlb && (id_invtlb_op >= 5'd4));
 
 assign rf_r2_used =
     inst_alu_rr |
     is_mul | is_div |
     inst_cond_br | inst_st|
-    inst_csrwr | inst_csrxchg;
+    inst_csrwr | inst_csrxchg | (inst_invtlb && (id_invtlb_op >=5'd5));
 
 assign res_from_mem  = inst_ld;
 assign dst_is_r1     = inst_bl;
