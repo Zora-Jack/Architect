@@ -16,6 +16,7 @@ module wb_stage(
     input  wire        ex_mem_ertn,
     input  wire        ex_mem_refetch,
     input  wire        ex_mem_tlbwr,
+    input  wire        ex_mem_tlbfill,
     input  wire        ex_mem_tlbrd,
     input  wire        ex_mem_exception,
     input  wire [5:0]  ex_mem_ecode,
@@ -31,6 +32,7 @@ module wb_stage(
     input  wire [31:0] ex_entry,
     input  wire [31:0] ertn_entry,
     output wire        tlb_we,
+    output wire        tlb_fill_we,
     output wire        tlbrd_we,
     output wire        wb_csr_we,
     output wire        wb_ex,
@@ -59,6 +61,7 @@ reg        mem_wb_syscall;
 reg        mem_wb_ertn;
 reg        mem_wb_refetch;
 reg        mem_wb_tlbwr;
+reg        mem_wb_tlbfill;
 reg        mem_wb_tlbrd;
 reg        mem_wb_exception;
 reg [5:0]  mem_wb_ecode;
@@ -83,6 +86,7 @@ always @(posedge clk)begin
         mem_wb_ertn <= ex_mem_ertn;
         mem_wb_refetch<= ex_mem_refetch;
         mem_wb_tlbwr<= ex_mem_tlbwr;
+        mem_wb_tlbfill<= ex_mem_tlbfill;
         mem_wb_tlbrd<= ex_mem_tlbrd;
         mem_wb_exception <= ex_mem_exception;
         mem_wb_ecode <= ex_mem_ecode;
@@ -105,8 +109,10 @@ assign ertn_flush= wb_exec && mem_wb_ertn && !wb_ex;
 assign pipeline_flush = wb_refetch || wb_ex || ertn_flush;
 assign redirect_pc = wb_refetch ? mem_wb_pc:
                         wb_ex ? ex_entry:ertn_entry;
-assign tlb_we = wb_exec && mem_wb_tlbwr && !wb_ex;
+assign tlb_we = (wb_exec && mem_wb_tlbwr && !wb_ex) || tlb_fill_we;
 assign tlbrd_we = wb_exec && mem_wb_tlbrd && !wb_ex;
+assign tlb_fill_we = wb_exec && mem_wb_tlbfill && !wb_ex;
+
 
 assign wb_result = mem_wb_is_csr ? csr_rvalue : mem_wb_final_result;
 assign debug_wb_pc       = mem_wb_pc;

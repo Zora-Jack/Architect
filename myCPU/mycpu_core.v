@@ -47,6 +47,7 @@ wire        inst_syscall;
 wire        inst_ertn;
 wire        id_refetch;
 wire        inst_tlbwr;
+wire        inst_tlbfill;
 wire        inst_tlbrd;
 wire        inst_csr;
 wire [13:0] id_csr_num;
@@ -68,6 +69,9 @@ wire [31:0] ertn_entry;
 wire        wb_csr_we;
 wire        wb_ex;
 wire        tlb_we;
+wire        tlb_fill_we;
+wire [3:0]  tlb_fill_index;
+wire [3:0]  tlb_write_index;
 wire        tlbrd_we;
 wire        tlbrd_e;
 wire [5:0]  tlbrd_ps;
@@ -146,6 +150,7 @@ wire        id_ex_syscall;
 wire        id_ex_ertn;
 wire        id_ex_refetch;
 wire        id_ex_tlbwr;
+wire        id_ex_tlbfill;
 wire        id_ex_tlbrd;
 wire        id_ex_exception;
 wire [5:0]  id_ex_ecode;
@@ -167,6 +172,7 @@ wire        ex_mem_syscall;
 wire        ex_mem_ertn;
 wire        ex_mem_refetch;
 wire        ex_mem_tlbwr;
+wire        ex_mem_tlbfill;
 wire        ex_mem_tlbrd;
 wire        ex_mem_exception;
 wire [5:0]  ex_mem_ecode;
@@ -286,10 +292,12 @@ id_stage u_id_stage (
     .mem_re_loc(mem_re_loc),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd)
 );
 
 ex_stage u_ex_stage (
+    .tlb_fill_index(tlb_fill_index),
     .clk(clk),
     .reset(reset),
     .data_sram_addr_ok(data_sram_addr_ok),
@@ -306,6 +314,7 @@ ex_stage u_ex_stage (
     .inst_ertn(inst_ertn),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd),
     .inst_csr(inst_csr),
     .id_csr_num(id_csr_num),
@@ -362,6 +371,7 @@ ex_stage u_ex_stage (
     .id_ex_ertn(id_ex_ertn),
     .id_ex_refetch(id_ex_refetch),
     .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbfill(id_ex_tlbfill),
     .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
     .id_ex_ecode(id_ex_ecode),
@@ -395,6 +405,7 @@ mem_stage u_mem_stage (
     .id_ex_ertn(id_ex_ertn),
     .id_ex_refetch(id_ex_refetch),
     .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbfill(id_ex_tlbfill),
     .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
     .id_ex_ecode(id_ex_ecode),
@@ -420,6 +431,7 @@ mem_stage u_mem_stage (
     .ex_mem_ertn(ex_mem_ertn),
     .ex_mem_refetch(ex_mem_refetch),
     .ex_mem_tlbwr(ex_mem_tlbwr),
+    .ex_mem_tlbfill(ex_mem_tlbfill),
     .ex_mem_tlbrd(ex_mem_tlbrd),
     .ex_mem_exception(ex_mem_exception),
     .ex_mem_ecode(ex_mem_ecode),
@@ -443,6 +455,7 @@ wb_stage u_wb_stage (
     .ex_mem_ertn(ex_mem_ertn),
     .ex_mem_refetch(ex_mem_refetch),
     .ex_mem_tlbwr(ex_mem_tlbwr),
+    .ex_mem_tlbfill(ex_mem_tlbfill),
     .ex_mem_tlbrd(ex_mem_tlbrd),
     .ex_mem_exception(ex_mem_exception),
     .ex_mem_ecode(ex_mem_ecode),
@@ -458,6 +471,7 @@ wb_stage u_wb_stage (
     .ex_entry(ex_entry),
     .ertn_entry(ertn_entry),
     .tlb_we(tlb_we),
+    .tlb_fill_we(tlb_fill_we),
     .tlbrd_we(tlbrd_we),
     .wb_csr_we(wb_csr_we),
     .wb_ex(wb_ex),
@@ -516,6 +530,7 @@ csr u_csr(
 assign tlbrd_elo0 = {4'b0, tlbrd_ppn0, 1'b0, tlbrd_g, tlbrd_mat0, tlbrd_plv0, tlbrd_d0, tlbrd_v0};
 assign tlbrd_elo1 = {4'b0, tlbrd_ppn1, 1'b0, tlbrd_g, tlbrd_mat1, tlbrd_plv1, tlbrd_d1, tlbrd_v1};
 
+assign tlb_write_index = tlb_fill_we ? tlb_fill_index : tlb_index;
 // Indexed read/write ports. Search and invalidation are idle.
 tlb u_tlb (
     .clk(clk),
@@ -523,7 +538,7 @@ tlb u_tlb (
     .s1_vppn(19'b0), .s1_va_bit12(1'b0), .s1_asid(10'b0),
     .invtlb_valid(1'b0), .invtlb_op(5'b0),
     .we(tlb_we),
-    .w_index(tlb_index),
+    .w_index(tlb_write_index),
     .w_e(tlb_entry_e),
     .w_vppn(tlb_vppn),
     .w_ps(tlb_ps),

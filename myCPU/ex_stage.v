@@ -40,6 +40,7 @@ module ex_stage(
     input  wire [3:0]  mem_re_loc,
     input  wire        id_refetch,
     input  wire        inst_tlbwr,
+    input  wire        inst_tlbfill,
     input  wire        inst_tlbrd,
     output wire        data_sram_req,
     output wire        data_sram_wr,
@@ -76,6 +77,8 @@ module ex_stage(
     output reg [3:0]  id_ex_mem_re_loc,
     output reg        id_ex_refetch,
     output reg        id_ex_tlbwr,
+    output wire [3:0] tlb_fill_index,
+    output reg        id_ex_tlbfill,
     output reg        id_ex_tlbrd
 );
 
@@ -128,6 +131,7 @@ always @(posedge clk) begin
         id_ex_ertn <= inst_ertn;
         id_ex_refetch<= id_refetch;
         id_ex_tlbwr<= inst_tlbwr;
+        id_ex_tlbfill<= inst_tlbfill;
         id_ex_tlbrd<= inst_tlbrd;
         id_ex_alu_op <= alu_op;
         id_ex_alu_src1 <= alu_src1;
@@ -219,6 +223,7 @@ assign ex_forward_result = id_ex_is_counter ? id_ex_counter_value : alu_result;
 assign op_result = id_ex_is_counter ? id_ex_counter_value :
                     id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
+assign tlb_fill_index = stable_counter[3:0];
 
 // 字访问检查低两位，半字访问检查最低位；字节访问始终对齐。
 assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
