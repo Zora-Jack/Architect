@@ -8,6 +8,9 @@ module csr(
     input  wire [31:0] wb_vaddr,
     input  wire [7:0]  hw_int,
     input  wire        ertn_flush,
+    input  wire        tlbsrch_we,
+    input  wire        tlbsrch_found,
+    input  wire [3:0]  tlbsrch_index,
     input  wire        tlbrd_we,
     input  wire        tlbrd_e,
     input  wire [5:0]  tlbrd_ps,
@@ -225,6 +228,11 @@ always @(posedge clk)begin
         csr_tlbidx_ps <= 6'b0;
         csr_tlbidx_ne    <= 1'b0;
         csr_tlbidx_index <= 4'b0;
+    end
+    else if (tlbsrch_we)begin
+        csr_tlbidx_ne <= ~tlbsrch_found;
+        if (tlbsrch_found)
+            csr_tlbidx_index <= tlbsrch_index;
     end
     else if (tlbrd_we) begin
         csr_tlbidx_ne <= ~tlbrd_e;

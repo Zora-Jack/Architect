@@ -40,6 +40,8 @@ module ex_stage(
     input  wire [3:0]  mem_re_loc,
     input  wire        id_refetch,
     input  wire        inst_tlbwr,
+    input  wire        inst_tlbsrch,
+    input  wire        tlbsrch_csr_busy,
     input  wire        inst_tlbfill,
     input  wire        inst_tlbrd,
     output wire        data_sram_req,
@@ -78,6 +80,7 @@ module ex_stage(
     output reg        id_ex_refetch,
     output reg        id_ex_tlbwr,
     output wire [3:0] tlb_fill_index,
+    output reg        id_ex_tlbsrch,
     output reg        id_ex_tlbfill,
     output reg        id_ex_tlbrd
 );
@@ -131,6 +134,7 @@ always @(posedge clk) begin
         id_ex_ertn <= inst_ertn;
         id_ex_refetch<= id_refetch;
         id_ex_tlbwr<= inst_tlbwr;
+        id_ex_tlbsrch <= inst_tlbsrch;
         id_ex_tlbfill<= inst_tlbfill;
         id_ex_tlbrd<= inst_tlbrd;
         id_ex_alu_op <= alu_op;
@@ -184,7 +188,10 @@ always @(posedge clk) begin
             end
     end
 end
-assign ex_ready_go = id_ex_refetch || (!div_wait && (!ex_is_mem || ex_exception || data_addr_fire));
+
+wire tlbsrch_wait = id_ex_valid && id_ex_tlbsrch && !id_ex_refetch && !id_ex_exception && tlbsrch_csr_busy;
+
+assign ex_ready_go = id_ex_refetch || (!tlbsrch_wait && !div_wait && (!ex_is_mem || ex_exception || data_addr_fire));
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 //提前取消会被异常冲刷的除法
 assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
@@ -224,6 +231,7 @@ assign op_result = id_ex_is_counter ? id_ex_counter_value :
                     id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
 assign tlb_fill_index = stable_counter[3:0];
+
 
 // 字访问检查低两位，半字访问检查最低位；字节访问始终对齐。
 assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&

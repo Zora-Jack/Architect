@@ -79,6 +79,7 @@ module id_stage(
     output wire [3:0]  mem_re_loc,
     output wire        id_refetch,
     output wire        inst_tlbwr,
+    output wire        inst_tlbsrch,
     output wire        inst_tlbfill,
     output wire        inst_tlbrd
 );
@@ -327,6 +328,7 @@ assign inst_tlbwr  = Inst==32'h0648_3000;
 assign inst_tlbrd  = Inst==32'h0648_2C00;
 assign inst_break = Inst[31:15] == 17'h00054;
 assign inst_tlbfill = Inst==32'h0648_3400;
+assign inst_tlbsrch = Inst==32'h0648_2800;
 // rdcntid 与 rdcntvl.w 共用操作码，目的寄存器位于 rj。
 assign inst_rdcntid = Inst[31:10] == 22'h000018 && rd == 5'b0;
 assign inst_rdcntvl_w = Inst[31:10] == 22'h000018 && rj == 5'b0 && rd != 5'b0;
@@ -382,7 +384,7 @@ assign inst_valid_decode =
     inst_ld | inst_st |
     inst_cond_br | inst_jirl | inst_b | inst_bl|
     inst_csr | inst_syscall | inst_ertn | inst_break | inst_counter | inst_rdcntid|
-    inst_tlbwr | inst_tlbrd | inst_tlbfill;
+    inst_tlbwr | inst_tlbrd | inst_tlbfill | inst_tlbsrch;
 
 assign id_changes_mmu = inst_tlbwr || inst_tlbrd || inst_tlbfill || (id_csr_we && id_csr_num==14'h0018);
 assign id_fire = id_to_ex_valid && ex_allowin;

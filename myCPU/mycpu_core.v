@@ -47,6 +47,7 @@ wire        inst_syscall;
 wire        inst_ertn;
 wire        id_refetch;
 wire        inst_tlbwr;
+wire        inst_tlbsrch;
 wire        inst_tlbfill;
 wire        inst_tlbrd;
 wire        inst_csr;
@@ -72,6 +73,9 @@ wire        tlb_we;
 wire        tlb_fill_we;
 wire [3:0]  tlb_fill_index;
 wire [3:0]  tlb_write_index;
+wire        tlbsrch_we;
+wire        mem_wb_tlbsrch_found;
+wire [3:0]  mem_wb_tlbsrch_index;
 wire        tlbrd_we;
 wire        tlbrd_e;
 wire [5:0]  tlbrd_ps;
@@ -97,6 +101,9 @@ wire [18:0] tlb_vppn;
 wire [9:0]  tlb_asid;
 wire [31:0] tlb_elo0;
 wire [31:0] tlb_elo1;
+wire        tlbsrch_csr_busy;
+wire        tlbsrch_found;
+wire [3:0]  tlbsrch_index;
 wire        ertn_flush;
 wire [5:0]  wb_ecode;
 wire [31:0] mem_wb_pc;
@@ -150,6 +157,7 @@ wire        id_ex_syscall;
 wire        id_ex_ertn;
 wire        id_ex_refetch;
 wire        id_ex_tlbwr;
+wire        id_ex_tlbsrch;
 wire        id_ex_tlbfill;
 wire        id_ex_tlbrd;
 wire        id_ex_exception;
@@ -172,6 +180,9 @@ wire        ex_mem_syscall;
 wire        ex_mem_ertn;
 wire        ex_mem_refetch;
 wire        ex_mem_tlbwr;
+wire        ex_mem_tlbsrch;
+wire        ex_mem_tlbsrch_found;
+wire [3:0]  ex_mem_tlbsrch_index;
 wire        ex_mem_tlbfill;
 wire        ex_mem_tlbrd;
 wire        ex_mem_exception;
@@ -292,11 +303,13 @@ id_stage u_id_stage (
     .mem_re_loc(mem_re_loc),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_tlbsrch(inst_tlbsrch),
     .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd)
 );
 
 ex_stage u_ex_stage (
+    .tlbsrch_csr_busy(tlbsrch_csr_busy),
     .tlb_fill_index(tlb_fill_index),
     .clk(clk),
     .reset(reset),
@@ -314,6 +327,7 @@ ex_stage u_ex_stage (
     .inst_ertn(inst_ertn),
     .id_refetch(id_refetch),
     .inst_tlbwr(inst_tlbwr),
+    .inst_tlbsrch(inst_tlbsrch),
     .inst_tlbfill(inst_tlbfill),
     .inst_tlbrd(inst_tlbrd),
     .inst_csr(inst_csr),
@@ -371,6 +385,7 @@ ex_stage u_ex_stage (
     .id_ex_ertn(id_ex_ertn),
     .id_ex_refetch(id_ex_refetch),
     .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbsrch(id_ex_tlbsrch),
     .id_ex_tlbfill(id_ex_tlbfill),
     .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
@@ -380,6 +395,8 @@ ex_stage u_ex_stage (
 );
 
 mem_stage u_mem_stage (
+    .tlbsrch_found(tlbsrch_found),
+    .tlbsrch_index(tlbsrch_index),
     .clk(clk),
     .reset(reset),
     .data_sram_data_ok(data_sram_data_ok),
@@ -405,6 +422,7 @@ mem_stage u_mem_stage (
     .id_ex_ertn(id_ex_ertn),
     .id_ex_refetch(id_ex_refetch),
     .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbsrch(id_ex_tlbsrch),
     .id_ex_tlbfill(id_ex_tlbfill),
     .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
@@ -431,6 +449,9 @@ mem_stage u_mem_stage (
     .ex_mem_ertn(ex_mem_ertn),
     .ex_mem_refetch(ex_mem_refetch),
     .ex_mem_tlbwr(ex_mem_tlbwr),
+    .ex_mem_tlbsrch(ex_mem_tlbsrch),
+    .ex_mem_tlbsrch_found(ex_mem_tlbsrch_found),
+    .ex_mem_tlbsrch_index(ex_mem_tlbsrch_index),
     .ex_mem_tlbfill(ex_mem_tlbfill),
     .ex_mem_tlbrd(ex_mem_tlbrd),
     .ex_mem_exception(ex_mem_exception),
@@ -439,6 +460,12 @@ mem_stage u_mem_stage (
 );
 
 wb_stage u_wb_stage (
+    .ex_mem_tlbsrch(ex_mem_tlbsrch),
+    .ex_mem_tlbsrch_found(ex_mem_tlbsrch_found),
+    .ex_mem_tlbsrch_index(ex_mem_tlbsrch_index),
+    .tlbsrch_we(tlbsrch_we),
+    .mem_wb_tlbsrch_found(mem_wb_tlbsrch_found),
+    .mem_wb_tlbsrch_index(mem_wb_tlbsrch_index),
     .clk(clk),
     .reset(reset),
     .mem_to_wb_valid(mem_to_wb_valid),
@@ -491,8 +518,18 @@ wb_stage u_wb_stage (
     .mem_wb_csr_we(mem_wb_csr_we),
     .mem_wb_csr_num(mem_wb_csr_num)
 );
+//mem阶段有写tlbehi或者asid
+wire mem_writes_search_csr = ex_mem_csr_we && ((ex_mem_csr_num==14'h0011)||(ex_mem_csr_num==14'h0018));
+//wb阶段有写tlbehi或asid
+wire wb_writes_search_csr = wb_csr_we && ((mem_wb_csr_num==14'h0011)||(mem_wb_csr_num==14'h0018));
+//考虑tlbrd对这两个字段的影响
+assign tlbsrch_csr_busy = (ex_mem_valid && !ex_mem_refetch && !ex_mem_exception &&
+                        (mem_writes_search_csr || ex_mem_tlbrd))||wb_writes_search_csr || tlbrd_we;
 
 csr u_csr(
+    .tlbsrch_we(tlbsrch_we),
+    .tlbsrch_found(mem_wb_tlbsrch_found),
+    .tlbsrch_index(mem_wb_tlbsrch_index),
     .clk(clk),
     .reset(reset),
     .csr_num(mem_wb_csr_num),
@@ -535,7 +572,8 @@ assign tlb_write_index = tlb_fill_we ? tlb_fill_index : tlb_index;
 tlb u_tlb (
     .clk(clk),
     .s0_vppn(19'b0), .s0_va_bit12(1'b0), .s0_asid(10'b0),
-    .s1_vppn(19'b0), .s1_va_bit12(1'b0), .s1_asid(10'b0),
+    .s1_vppn(tlb_vppn), .s1_va_bit12(1'b0), .s1_asid(tlb_asid),
+    .s1_found(tlbsrch_found), .s1_index(tlbsrch_index),
     .invtlb_valid(1'b0), .invtlb_op(5'b0),
     .we(tlb_we),
     .w_index(tlb_write_index),

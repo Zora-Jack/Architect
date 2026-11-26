@@ -25,6 +25,9 @@ module mem_stage(
     input  wire        id_ex_ertn,
     input  wire        id_ex_refetch,
     input  wire        id_ex_tlbwr,
+    input  wire        id_ex_tlbsrch,
+    input  wire        tlbsrch_found,
+    input  wire [3:0]  tlbsrch_index,
     input  wire        id_ex_tlbfill,
     input  wire        id_ex_tlbrd,
     input  wire        id_ex_exception,
@@ -51,6 +54,9 @@ module mem_stage(
     output reg        ex_mem_ertn,
     output reg        ex_mem_refetch,
     output reg        ex_mem_tlbwr,
+    output reg        ex_mem_tlbsrch,
+    output reg        ex_mem_tlbsrch_found,
+    output reg [3:0]  ex_mem_tlbsrch_index,
     output reg        ex_mem_tlbfill,
     output reg        ex_mem_tlbrd,
     output reg        ex_mem_exception,
@@ -85,6 +91,9 @@ always @(posedge clk)begin
         ex_mem_ertn <= id_ex_ertn;
         ex_mem_refetch<= id_ex_refetch;
         ex_mem_tlbwr<= id_ex_tlbwr;
+        ex_mem_tlbsrch       <= id_ex_tlbsrch;
+        ex_mem_tlbsrch_found <= tlbsrch_found;
+        ex_mem_tlbsrch_index <= tlbsrch_index;
         ex_mem_tlbfill<= id_ex_tlbfill;
         ex_mem_tlbrd<= id_ex_tlbrd;
         ex_mem_exception <= ex_exception;
