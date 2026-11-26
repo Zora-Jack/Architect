@@ -390,7 +390,13 @@ assign inst_valid_decode =
     inst_csr | inst_syscall | inst_ertn | inst_break | inst_counter | inst_rdcntid|
     inst_tlbwr | inst_tlbrd | inst_tlbfill | inst_tlbsrch | inst_invtlb;
 
-assign id_changes_mmu = inst_tlbwr || inst_tlbrd || inst_tlbfill || inst_invtlb || (id_csr_we && id_csr_num==14'h0018);
+assign id_changes_mmu = inst_tlbwr || inst_tlbrd || inst_tlbfill || inst_invtlb || (id_csr_we
+    && (
+        id_csr_num == 14'h0000 ||  // CRMD
+        id_csr_num == 14'h0018 ||  // ASID
+        id_csr_num == 14'h0180 ||  // DMW0
+        id_csr_num == 14'h0181     // DMW1
+    ));
 assign id_fire = id_to_ex_valid && ex_allowin;
 assign id_refetch = if_id_valid && refetch_pending;
 

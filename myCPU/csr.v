@@ -57,9 +57,15 @@ localparam CSR_TLBEO0 = 14'h0012;
 localparam CSR_TLBEO1 = 14'h0013;
 localparam CSR_ASID   = 14'h0018;
 localparam CSR_TLBRENTRY = 14'h0088;
+localparam CSR_DMW0 = 14'h0180;
+localparam CSR_DMW1 = 14'h0181;
+localparam [31:0] DMW_VALID_MASK = 32'hEE00_0039;
 
 reg [1:0]   csr_crmd_plv;
 reg         csr_crmd_ie;
+reg         csr_crmd_da;
+reg         csr_crmd_pg;
+reg [1:0]   csr_crmd_datm;
 wire [31:0] csr_crmd_rvalue;
 reg [1:0]   csr_prmd_pplv;
 reg         csr_prmd_pie;
@@ -90,6 +96,8 @@ reg [31:0] csr_tlbeo0;
 reg [31:0] csr_tlbeo1;
 reg [9:0]  csr_asid_asid;
 reg [25:0] csr_tlbrentry_pa;
+reg [31:0] csr_dmw0;
+reg [31:0] csr_dmw1;
 
 wire [12:0] csr_estat_is = {1'b0, csr_estat_ti, 1'b0,
                            csr_estat_hwi, csr_estat_is10};
@@ -159,6 +167,9 @@ always @(posedge clk) begin
     if (reset)begin
         csr_crmd_plv <= 2'b0;
         csr_crmd_ie  <= 1'b0;
+        csr_crmd_da  <= 1'b1;
+        csr_crmd_pg  <= 1'b0;
+        csr_crmd_datm <= 2'b00;
     end
     else if (wb_ex)begin
         csr_crmd_plv <= 2'b0;
@@ -171,6 +182,11 @@ always @(posedge clk) begin
     else if(csr_we && csr_num==CSR_CRMD)begin
         csr_crmd_plv <= (csr_wmask[1:0] & csr_wvalue[1:0])|(~csr_wmask[1:0] & csr_crmd_plv);
         csr_crmd_ie  <= (csr_wmask[2] & csr_wvalue[2])|(~csr_wmask[2] & csr_crmd_ie);
+        csr_crmd_da <= (csr_wmask[3] & csr_wvalue[3])|(~csr_wmask[3] & csr_crmd_da);
+        csr_crmd_pg <= (csr_wmask[4] & csr_wvalue[4])|(~csr_wmask[4] & csr_crmd_pg);
+        csr_crmd_datm <= (csr_wmask[8:7] & csr_wvalue[8:7]) |
+                         (~csr_wmask[8:7] & csr_crmd_datm);
+
     end
 end
 
@@ -302,6 +318,19 @@ always @(posedge clk)begin
     end
 end
 
+always @(posedge clk)begin
+    if (reset)begin
+        csr_dmw0 <= 32'b0;
+        csr_dmw1 <= 32'b0;
+    end
+    else if (csr_we && csr_num==CSR_DMW0)begin
+        csr_dmw0 <= ((csr_wmask & csr_wvalue) | (~csr_wmask & csr_dmw0)) & DMW_VALID_MASK;
+    end
+    else if (csr_we && csr_num==CSR_DMW1)begin
+        csr_dmw1 <= ((csr_wmask & csr_wvalue) | (~csr_wmask & csr_dmw1)) & DMW_VALID_MASK;
+    end
+end
+
 
 always @(posedge clk) begin
     if (reset) begin
@@ -315,7 +344,8 @@ always @(posedge clk) begin
 end
 
 assign csr_prmd_rvalue = {29'b0,csr_prmd_pie,csr_prmd_pplv};
-assign csr_crmd_rvalue = {28'b0,1'b1,csr_crmd_ie,csr_crmd_plv};
+assign csr_crmd_rvalue = {23'b0, csr_crmd_datm, 2'b00, csr_crmd_pg,
+                          csr_crmd_da, csr_crmd_ie, csr_crmd_plv};
 assign csr_eentry_rvalue = {csr_eentry_va,6'b0};
 
 assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
@@ -337,7 +367,9 @@ assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_TLBEO0)}} & csr_tlbeo0_rvalue|
                     {32{(csr_num==CSR_TLBEO1)}} & csr_tlbeo1_rvalue|
                     {32{(csr_num==CSR_ASID)}} & csr_asid_rvalue|
-                    {32{(csr_num==CSR_TLBRENTRY)}} & csr_tlbrentry_rvalue;
+                    {32{(csr_num==CSR_TLBRENTRY)}} & csr_tlbrentry_rvalue|
+                    {32{(csr_num==CSR_DMW0)}} & csr_dmw0|
+                    {32{(csr_num==CSR_DMW1)}} & csr_dmw1;
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;
