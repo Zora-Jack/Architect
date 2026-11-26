@@ -38,6 +38,9 @@ module ex_stage(
     input  wire [3:0]  mem_we_loc,
     input  wire        mem_signed,
     input  wire [3:0]  mem_re_loc,
+    input  wire        id_refetch,
+    input  wire        inst_tlbwr,
+    input  wire        inst_tlbrd,
     output wire        data_sram_req,
     output wire        data_sram_wr,
     output wire [1:0]  data_sram_size,
@@ -70,7 +73,10 @@ module ex_stage(
     output reg        id_ex_exception,
     output reg [5:0]  id_ex_ecode,
     output reg        id_ex_mem_signed,
-    output reg [3:0]  id_ex_mem_re_loc
+    output reg [3:0]  id_ex_mem_re_loc,
+    output reg        id_ex_refetch,
+    output reg        id_ex_tlbwr,
+    output reg        id_ex_tlbrd
 );
 
 wire        ex_store_allowed;
@@ -120,6 +126,9 @@ always @(posedge clk) begin
         id_ex_csr_wvalue <= id_csr_wvalue;
         id_ex_syscall <= inst_syscall;
         id_ex_ertn <= inst_ertn;
+        id_ex_refetch<= id_refetch;
+        id_ex_tlbwr<= inst_tlbwr;
+        id_ex_tlbrd<= inst_tlbrd;
         id_ex_alu_op <= alu_op;
         id_ex_alu_src1 <= alu_src1;
         id_ex_alu_src2 <= alu_src2;
@@ -171,11 +180,11 @@ always @(posedge clk) begin
             end
     end
 end
-assign ex_ready_go = !div_wait && (!ex_is_mem || ex_exception || data_addr_fire);
+assign ex_ready_go = id_ex_refetch || (!div_wait && (!ex_is_mem || ex_exception || data_addr_fire));
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 //提前取消会被异常冲刷的除法
 assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
-                   && !ex_exception && !pipeline_flush && !mem_redirect_pending;
+                   && !ex_exception && !pipeline_flush && !mem_redirect_pending && !id_ex_refetch;
 
 div_ip u_div_ip(
     .aclk(clk),
@@ -224,7 +233,7 @@ assign ex_is_mem = id_ex_res_from_mem || (|id_ex_mem_we);
 
 assign ex_to_mem_valid = id_ex_valid && ex_ready_go && !pipeline_flush;
 assign ex_store_allowed = !reset && id_ex_valid && !ex_exception
-                           && !id_ex_ertn && !mem_redirect_pending && !pipeline_flush;
+                           && !id_ex_ertn && !mem_redirect_pending && !pipeline_flush && !id_ex_refetch;
 assign data_sram_req   = ex_is_mem && ex_store_allowed && mem_allowin;
 assign data_addr_fire  = data_sram_req && data_sram_addr_ok;
 assign data_sram_wr    = |id_ex_mem_we;

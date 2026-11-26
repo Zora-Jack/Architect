@@ -23,6 +23,9 @@ module mem_stage(
     input  wire [31:0] id_ex_csr_wvalue,
     input  wire        id_ex_syscall,
     input  wire        id_ex_ertn,
+    input  wire        id_ex_refetch,
+    input  wire        id_ex_tlbwr,
+    input  wire        id_ex_tlbrd,
     input  wire        id_ex_exception,
     input  wire [5:0]  id_ex_ecode,
     input  wire        id_ex_mem_signed,
@@ -45,6 +48,9 @@ module mem_stage(
     output reg [31:0] ex_mem_csr_wvalue,
     output reg        ex_mem_syscall,
     output reg        ex_mem_ertn,
+    output reg        ex_mem_refetch,
+    output reg        ex_mem_tlbwr,
+    output reg        ex_mem_tlbrd,
     output reg        ex_mem_exception,
     output reg [5:0]  ex_mem_ecode,
     output reg [31:0] ex_mem_vaddr
@@ -75,6 +81,9 @@ always @(posedge clk)begin
         ex_mem_csr_wvalue <= id_ex_csr_wvalue;
         ex_mem_syscall <= id_ex_syscall;
         ex_mem_ertn <= id_ex_ertn;
+        ex_mem_refetch<= id_ex_refetch;
+        ex_mem_tlbwr<= id_ex_tlbwr;
+        ex_mem_tlbrd<= id_ex_tlbrd;
         ex_mem_exception <= ex_exception;
         ex_mem_ecode <= ex_ecode;
         ex_mem_vaddr <= id_ex_ecode == 6'h08 && id_ex_exception ? id_ex_pc : alu_result;
@@ -118,6 +127,6 @@ assign final_result =
         & data_sram_rdata);
 assign mem_ready_go = !ex_mem_mem_req || data_sram_data_ok;
 assign mem_to_wb_valid = ex_mem_valid && mem_ready_go && !pipeline_flush;
-assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn || ex_mem_exception);
+assign mem_redirect_pending = ex_mem_valid && (ex_mem_ertn || ex_mem_exception || ex_mem_refetch);
 
 endmodule

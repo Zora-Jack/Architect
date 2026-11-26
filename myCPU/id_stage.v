@@ -76,7 +76,10 @@ module id_stage(
     output reg [31:0] pc_reg,
     output wire [3:0]  mem_we_loc,
     output wire        mem_signed,
-    output wire [3:0]  mem_re_loc
+    output wire [3:0]  mem_re_loc,
+    output wire        id_refetch,
+    output wire        inst_tlbwr,
+    output wire        inst_tlbrd
 );
 
 wire [31:0] Inst;
@@ -167,6 +170,9 @@ wire        mem_load_wait;
 wire        inst_break;
 wire        inst_rdcntvl_w;
 reg        id_adef;
+reg         refetch_pending;
+wire        id_changes_mmu;
+wire        id_fire;
 wire        irq_csr_wait;
 wire        id_ready_go;
 wire        need_ui5;
@@ -236,8 +242,8 @@ always @(posedge clk) begin
     end
 end
 
-assign id_ready_go = !(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
-                     && !mem_load_wait && !br_load_wait && !csr_result_wait && !irq_csr_wait;
+assign id_ready_go = id_refetch||(!(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
+                     && !mem_load_wait && !br_load_wait && !csr_result_wait && !irq_csr_wait);
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -316,6 +322,8 @@ assign inst_csrwr  = inst_csr && (rj==5'b1);
 assign inst_csrxchg = inst_csr && (rj!=5'b0 && rj!=5'b1);
 assign inst_syscall = Inst[31:15]==17'h00056;
 assign inst_ertn   = Inst==32'h06483800;
+assign inst_tlbwr  = Inst==32'h0648_3000;
+assign inst_tlbrd  = Inst==32'h0648_2C00;
 assign inst_break = Inst[31:15] == 17'h00054;
 // rdcntid 与 rdcntvl.w 共用操作码，目的寄存器位于 rj。
 assign inst_rdcntid = Inst[31:10] == 22'h000018 && rd == 5'b0;
@@ -371,7 +379,21 @@ assign inst_valid_decode =
     is_mul | is_div |
     inst_ld | inst_st |
     inst_cond_br | inst_jirl | inst_b | inst_bl|
-    inst_csr | inst_syscall | inst_ertn | inst_break | inst_counter | inst_rdcntid;
+    inst_csr | inst_syscall | inst_ertn | inst_break | inst_counter | inst_rdcntid|
+    inst_tlbwr | inst_tlbrd;
+
+assign id_changes_mmu = inst_tlbwr || inst_tlbrd || (id_csr_we && id_csr_num==14'h0018);
+assign id_fire = id_to_ex_valid && ex_allowin;
+assign id_refetch = if_id_valid && refetch_pending;
+
+always @(posedge clk)begin
+    if (reset || pipeline_flush)begin
+        refetch_pending <= 1'b0;
+    end
+    else if (id_fire && !id_refetch && !id_exception && id_changes_mmu)begin
+        refetch_pending <= 1'b1;
+    end
+end
 
 assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
 assign need_ui12  =  inst_andi | inst_ori | inst_xori ;
@@ -528,7 +550,7 @@ assign br_taken = (   inst_beq  &&  rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-) && id_to_ex_valid && ex_allowin && !id_exception;
+) && id_to_ex_valid && ex_allowin && !id_exception && !id_refetch;
 assign br_target = (inst_cond_br | inst_bl | inst_b)
                  ? (pc_reg + br_offs)
                  : (br_rj_value + jirl_offs);

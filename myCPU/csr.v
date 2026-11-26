@@ -8,6 +8,13 @@ module csr(
     input  wire [31:0] wb_vaddr,
     input  wire [7:0]  hw_int,
     input  wire        ertn_flush,
+    input  wire        tlbrd_we,
+    input  wire        tlbrd_e,
+    input  wire [5:0]  tlbrd_ps,
+    input  wire [9:0]  tlbrd_asid,
+    input  wire [18:0] tlbrd_vppn,
+    input  wire [31:0] tlbrd_elo0,
+    input  wire [31:0] tlbrd_elo1,
     input  wire        csr_we,
     input  wire [13:0] csr_num,
     input  wire [31:0] csr_wmask,
@@ -16,7 +23,14 @@ module csr(
     output wire [31:0] ex_entry,
     output wire [31:0] ertn_entry,
     output wire        has_int,
-    output wire [1:0]  current_plv
+    output wire [1:0]  current_plv,
+    output wire [3:0]  tlb_index,
+    output wire        tlb_entry_e,
+    output wire [5:0]  tlb_ps,
+    output wire [18:0] tlb_vppn,
+    output wire [9:0]  tlb_asid,
+    output wire [31:0] tlb_elo0,
+    output wire [31:0] tlb_elo1
 );
 
 localparam CSR_CRMD = 14'h0000;
@@ -34,6 +48,12 @@ localparam CSR_TID    = 14'h0040;
 localparam CSR_TCFG   = 14'h0041;
 localparam CSR_TVAL   = 14'h0042;
 localparam CSR_TICLR  = 14'h0044;
+localparam CSR_TLBIDX = 14'h0010;
+localparam CSR_TLBEHI = 14'h0011;
+localparam CSR_TLBEO0 = 14'h0012;
+localparam CSR_TLBEO1 = 14'h0013;
+localparam CSR_ASID   = 14'h0018;
+localparam CSR_TLBRENTRY = 14'h0088;
 
 reg [1:0]   csr_crmd_plv;
 reg         csr_crmd_ie;
@@ -59,10 +79,25 @@ reg [31:0] csr_tcfg;
 reg [31:0] timer_cnt;
 reg [7:0]  csr_estat_hwi;
 reg        csr_estat_ti;
+reg        csr_tlbidx_ne;
+reg [5:0]  csr_tlbidx_ps;
+reg [3:0]  csr_tlbidx_index;
+reg [18:0] csr_tlbehi_vppn;
+reg [31:0] csr_tlbeo0;
+reg [31:0] csr_tlbeo1;
+reg [9:0]  csr_asid_asid;
+reg [25:0] csr_tlbrentry_pa;
+
 wire [12:0] csr_estat_is = {1'b0, csr_estat_ti, 1'b0,
                            csr_estat_hwi, csr_estat_is10};
 wire [31:0] tcfg_next = (csr_wmask & csr_wvalue) |
                         (~csr_wmask & csr_tcfg);
+wire [31:0] csr_tlbidx_rvalue = {csr_tlbidx_ne,1'b0,csr_tlbidx_ps,20'b0,csr_tlbidx_index};
+wire [31:0] csr_tlbehi_rvalue = {csr_tlbehi_vppn,13'b0};
+wire [31:0] csr_tlbeo0_rvalue = csr_tlbeo0;
+wire [31:0] csr_tlbeo1_rvalue = csr_tlbeo1;
+wire [31:0] csr_asid_rvalue   = {8'b0,8'd10,6'b0,csr_asid_asid};
+wire [31:0] csr_tlbrentry_rvalue = {csr_tlbrentry_pa,6'b0};
 
 // 屏蔽位只控制中断响应，ESTAT 始终记录各中断源。
 always @(posedge clk) begin
@@ -109,6 +144,13 @@ end
 
 assign has_int = csr_crmd_ie && (|(csr_ecfg_lie & csr_estat_is));
 assign current_plv = csr_crmd_plv;
+assign tlb_index   = csr_tlbidx_index;
+assign tlb_entry_e = (csr_estat_ecode == 6'h3f) | ~csr_tlbidx_ne;
+assign tlb_ps      = csr_tlbidx_ps;
+assign tlb_vppn    = csr_tlbehi_vppn;
+assign tlb_asid    = csr_asid_asid;
+assign tlb_elo0    = csr_tlbeo0;
+assign tlb_elo1    = csr_tlbeo1;
 
 always @(posedge clk) begin
     if (reset)begin
@@ -178,8 +220,87 @@ always @(posedge clk) begin
     
 end
 
+always @(posedge clk)begin
+    if (reset)begin
+        csr_tlbidx_ps <= 6'b0;
+        csr_tlbidx_ne    <= 1'b0;
+        csr_tlbidx_index <= 4'b0;
+    end
+    else if (tlbrd_we) begin
+        csr_tlbidx_ne <= ~tlbrd_e;
+        csr_tlbidx_ps <= tlbrd_e ? tlbrd_ps : 6'b0;
+    end
+    else if (csr_we && csr_num==CSR_TLBIDX)begin
+        csr_tlbidx_ps <= (csr_wmask[29:24] & csr_wvalue[29:24]) | (~csr_wmask[29:24] & csr_tlbidx_ps);
+        csr_tlbidx_ne <= (csr_wmask[31] & csr_wvalue[31]) | (~csr_wmask[31] & csr_tlbidx_ne);
+        csr_tlbidx_index <=(csr_wmask[3:0] & csr_wvalue[3:0]) | (~csr_wmask[3:0] & csr_tlbidx_index);
+    end
+end
+
+always @(posedge clk)begin
+    if (reset)begin
+        csr_tlbehi_vppn <= 19'b0;
+    end
+    else if (tlbrd_we) begin
+        csr_tlbehi_vppn <= tlbrd_e ? tlbrd_vppn : 19'b0;
+    end
+    else if (csr_we && csr_num==CSR_TLBEHI)begin
+        csr_tlbehi_vppn <= (csr_wmask[31:13] & csr_wvalue[31:13] | (~csr_wmask[31:13] & csr_tlbehi_vppn));
+    end
+end
+
+always @(posedge clk)begin
+    if (reset)begin
+        csr_tlbeo0 <= 32'b0;
+    end
+    else if (tlbrd_we) begin
+        csr_tlbeo0 <= tlbrd_e ? tlbrd_elo0 : 32'b0;
+    end
+    else if (csr_we && csr_num==CSR_TLBEO0)begin
+        csr_tlbeo0 <= ((csr_wmask & csr_wvalue) | (~csr_wmask & csr_tlbeo0)) & 32'hFFFF_FF7F;
+    end
+end
+
+always @(posedge clk)begin
+    if (reset)begin
+        csr_tlbeo1 <= 32'b0;
+    end
+    else if (tlbrd_we) begin
+        csr_tlbeo1 <= tlbrd_e ? tlbrd_elo1 : 32'b0;
+    end
+    else if (csr_we && csr_num==CSR_TLBEO1)begin
+        csr_tlbeo1 <= (csr_wmask & csr_wvalue | (~csr_wmask & csr_tlbeo1)) & 32'hFFFF_FF7F;
+    end
+end
+
+always @(posedge clk)begin
+    if (reset)begin
+        csr_asid_asid <= 10'b0;
+    end
+    else if (tlbrd_we) begin
+        csr_asid_asid <= tlbrd_e ? tlbrd_asid : 10'b0;
+    end
+    else if (csr_we && csr_num==CSR_ASID)begin
+        csr_asid_asid <= (csr_wmask[9:0] & csr_wvalue[9:0] | (~csr_wmask[9:0] & csr_asid_asid));
+    end
+end
+
+always @(posedge clk)begin
+    if (reset)begin
+        csr_tlbrentry_pa <= 26'b0;
+    end
+    else if (csr_we && csr_num==CSR_TLBRENTRY)begin
+        csr_tlbrentry_pa <= (csr_wmask[31:6] & csr_wvalue[31:6] | (~csr_wmask[31:6] & csr_tlbrentry_pa));
+    end
+end
+
+
 always @(posedge clk) begin
-    if (wb_ex)begin
+    if (reset) begin
+        csr_estat_ecode <= 6'b0;
+        csr_estat_esubcode <= 9'b0;
+    end
+    else if (wb_ex)begin
         csr_estat_ecode <= wb_ecode;
         csr_estat_esubcode <= wb_esubcode;
     end    
@@ -202,7 +323,13 @@ assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_BADV)}} & csr_badv|
                     {32{(csr_num==CSR_TID)}} & csr_tid|
                     {32{(csr_num==CSR_TCFG)}} & csr_tcfg|
-                    {32{(csr_num==CSR_TVAL)}} & timer_cnt;
+                    {32{(csr_num==CSR_TVAL)}} & timer_cnt|
+                    {32{(csr_num==CSR_TLBIDX)}} & csr_tlbidx_rvalue|
+                    {32{(csr_num==CSR_TLBEHI)}} & csr_tlbehi_rvalue|
+                    {32{(csr_num==CSR_TLBEO0)}} & csr_tlbeo0_rvalue|
+                    {32{(csr_num==CSR_TLBEO1)}} & csr_tlbeo1_rvalue|
+                    {32{(csr_num==CSR_ASID)}} & csr_asid_rvalue|
+                    {32{(csr_num==CSR_TLBRENTRY)}} & csr_tlbrentry_rvalue;
 
 assign ex_entry = csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;

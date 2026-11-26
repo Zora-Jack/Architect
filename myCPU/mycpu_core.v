@@ -45,6 +45,9 @@ wire        is_mul;
 wire        is_div;
 wire        inst_syscall;
 wire        inst_ertn;
+wire        id_refetch;
+wire        inst_tlbwr;
+wire        inst_tlbrd;
 wire        inst_csr;
 wire [13:0] id_csr_num;
 wire        id_csr_we;
@@ -59,6 +62,43 @@ wire        inst_rdcntvh_w;
 wire        inst_rdcntid;
 wire        inst_counter;
 wire        has_int;
+wire [31:0] csr_rvalue;
+wire [31:0] ex_entry;
+wire [31:0] ertn_entry;
+wire        wb_csr_we;
+wire        wb_ex;
+wire        tlb_we;
+wire        tlbrd_we;
+wire        tlbrd_e;
+wire [5:0]  tlbrd_ps;
+wire [9:0]  tlbrd_asid;
+wire [18:0] tlbrd_vppn;
+wire [31:0] tlbrd_elo0;
+wire [31:0] tlbrd_elo1;
+wire        tlbrd_g;
+wire [19:0] tlbrd_ppn0;
+wire [1:0]  tlbrd_mat0;
+wire [1:0]  tlbrd_plv0;
+wire        tlbrd_d0;
+wire        tlbrd_v0;
+wire [19:0] tlbrd_ppn1;
+wire [1:0]  tlbrd_mat1;
+wire [1:0]  tlbrd_plv1;
+wire        tlbrd_d1;
+wire        tlbrd_v1;
+wire [3:0]  tlb_index;
+wire        tlb_entry_e;
+wire [5:0]  tlb_ps;
+wire [18:0] tlb_vppn;
+wire [9:0]  tlb_asid;
+wire [31:0] tlb_elo0;
+wire [31:0] tlb_elo1;
+wire        ertn_flush;
+wire [5:0]  wb_ecode;
+wire [31:0] mem_wb_pc;
+wire [31:0] mem_wb_vaddr;
+wire [31:0] mem_wb_csr_wmask;
+wire [31:0] mem_wb_csr_wvalue;
 wire        id_exception;
 wire [5:0]  id_ecode;
 wire        ex_exception;
@@ -104,6 +144,9 @@ wire [31:0] id_ex_csr_wmask;
 wire [31:0] id_ex_csr_wvalue;
 wire        id_ex_syscall;
 wire        id_ex_ertn;
+wire        id_ex_refetch;
+wire        id_ex_tlbwr;
+wire        id_ex_tlbrd;
 wire        id_ex_exception;
 wire [5:0]  id_ex_ecode;
 wire [3:0]  mem_we_loc;
@@ -122,6 +165,9 @@ wire [31:0] ex_mem_csr_wmask;
 wire [31:0] ex_mem_csr_wvalue;
 wire        ex_mem_syscall;
 wire        ex_mem_ertn;
+wire        ex_mem_refetch;
+wire        ex_mem_tlbwr;
+wire        ex_mem_tlbrd;
 wire        ex_mem_exception;
 wire [5:0]  ex_mem_ecode;
 wire [31:0] ex_mem_vaddr;
@@ -237,7 +283,10 @@ id_stage u_id_stage (
     .pc_reg(pc_reg),
     .mem_we_loc(mem_we_loc),
     .mem_signed(mem_signed),
-    .mem_re_loc(mem_re_loc)
+    .mem_re_loc(mem_re_loc),
+    .id_refetch(id_refetch),
+    .inst_tlbwr(inst_tlbwr),
+    .inst_tlbrd(inst_tlbrd)
 );
 
 ex_stage u_ex_stage (
@@ -255,6 +304,9 @@ ex_stage u_ex_stage (
     .is_div(is_div),
     .inst_syscall(inst_syscall),
     .inst_ertn(inst_ertn),
+    .id_refetch(id_refetch),
+    .inst_tlbwr(inst_tlbwr),
+    .inst_tlbrd(inst_tlbrd),
     .inst_csr(inst_csr),
     .id_csr_num(id_csr_num),
     .id_csr_we(id_csr_we),
@@ -308,6 +360,9 @@ ex_stage u_ex_stage (
     .id_ex_csr_wvalue(id_ex_csr_wvalue),
     .id_ex_syscall(id_ex_syscall),
     .id_ex_ertn(id_ex_ertn),
+    .id_ex_refetch(id_ex_refetch),
+    .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
     .id_ex_ecode(id_ex_ecode),
     .id_ex_mem_signed(id_ex_mem_signed),
@@ -338,6 +393,9 @@ mem_stage u_mem_stage (
     .id_ex_csr_wvalue(id_ex_csr_wvalue),
     .id_ex_syscall(id_ex_syscall),
     .id_ex_ertn(id_ex_ertn),
+    .id_ex_refetch(id_ex_refetch),
+    .id_ex_tlbwr(id_ex_tlbwr),
+    .id_ex_tlbrd(id_ex_tlbrd),
     .id_ex_exception(id_ex_exception),
     .id_ex_ecode(id_ex_ecode),
     .id_ex_mem_signed(id_ex_mem_signed),
@@ -360,6 +418,9 @@ mem_stage u_mem_stage (
     .ex_mem_csr_wvalue(ex_mem_csr_wvalue),
     .ex_mem_syscall(ex_mem_syscall),
     .ex_mem_ertn(ex_mem_ertn),
+    .ex_mem_refetch(ex_mem_refetch),
+    .ex_mem_tlbwr(ex_mem_tlbwr),
+    .ex_mem_tlbrd(ex_mem_tlbrd),
     .ex_mem_exception(ex_mem_exception),
     .ex_mem_ecode(ex_mem_ecode),
     .ex_mem_vaddr(ex_mem_vaddr)
@@ -380,6 +441,9 @@ wb_stage u_wb_stage (
     .ex_mem_csr_wvalue(ex_mem_csr_wvalue),
     .ex_mem_syscall(ex_mem_syscall),
     .ex_mem_ertn(ex_mem_ertn),
+    .ex_mem_refetch(ex_mem_refetch),
+    .ex_mem_tlbwr(ex_mem_tlbwr),
+    .ex_mem_tlbrd(ex_mem_tlbrd),
     .ex_mem_exception(ex_mem_exception),
     .ex_mem_ecode(ex_mem_ecode),
     .ex_mem_vaddr(ex_mem_vaddr),
@@ -390,7 +454,19 @@ wb_stage u_wb_stage (
     .wb_result(wb_result),
     .pipeline_flush(pipeline_flush),
     .redirect_pc(redirect_pc),
-    .has_int(has_int),
+    .csr_rvalue(csr_rvalue),
+    .ex_entry(ex_entry),
+    .ertn_entry(ertn_entry),
+    .tlb_we(tlb_we),
+    .tlbrd_we(tlbrd_we),
+    .wb_csr_we(wb_csr_we),
+    .wb_ex(wb_ex),
+    .ertn_flush(ertn_flush),
+    .wb_ecode(wb_ecode),
+    .mem_wb_pc(mem_wb_pc),
+    .mem_wb_vaddr(mem_wb_vaddr),
+    .mem_wb_csr_wmask(mem_wb_csr_wmask),
+    .mem_wb_csr_wvalue(mem_wb_csr_wvalue),
     .wb_allowin(wb_allowin),
     .rf_we(rf_we),
     .rf_waddr(rf_waddr),
@@ -400,6 +476,79 @@ wb_stage u_wb_stage (
     .mem_wb_valid(mem_wb_valid),
     .mem_wb_csr_we(mem_wb_csr_we),
     .mem_wb_csr_num(mem_wb_csr_num)
+);
+
+csr u_csr(
+    .clk(clk),
+    .reset(reset),
+    .csr_num(mem_wb_csr_num),
+    .csr_wmask(mem_wb_csr_wmask),
+    .csr_wvalue(mem_wb_csr_wvalue),
+    .csr_rvalue(csr_rvalue),
+    .csr_we(wb_csr_we),
+    .tlbrd_we(tlbrd_we),
+    .tlbrd_e(tlbrd_e),
+    .tlbrd_ps(tlbrd_ps),
+    .tlbrd_asid(tlbrd_asid),
+    .tlbrd_vppn(tlbrd_vppn),
+    .tlbrd_elo0(tlbrd_elo0),
+    .tlbrd_elo1(tlbrd_elo1),
+    .wb_ecode(wb_ecode),
+    .wb_esubcode(9'b0),
+    .wb_pc(mem_wb_pc),
+    .wb_vaddr(mem_wb_vaddr),
+    .hw_int(8'b0),
+    .has_int(has_int),
+    .current_plv(),
+    .tlb_index(tlb_index),
+    .tlb_entry_e(tlb_entry_e),
+    .tlb_ps(tlb_ps),
+    .tlb_vppn(tlb_vppn),
+    .tlb_asid(tlb_asid),
+    .tlb_elo0(tlb_elo0),
+    .tlb_elo1(tlb_elo1),
+    .wb_ex(wb_ex),
+    .ex_entry(ex_entry),
+    .ertn_entry(ertn_entry),
+    .ertn_flush(ertn_flush)
+);
+
+assign tlbrd_elo0 = {4'b0, tlbrd_ppn0, 1'b0, tlbrd_g, tlbrd_mat0, tlbrd_plv0, tlbrd_d0, tlbrd_v0};
+assign tlbrd_elo1 = {4'b0, tlbrd_ppn1, 1'b0, tlbrd_g, tlbrd_mat1, tlbrd_plv1, tlbrd_d1, tlbrd_v1};
+
+// Indexed read/write ports. Search and invalidation are idle.
+tlb u_tlb (
+    .clk(clk),
+    .s0_vppn(19'b0), .s0_va_bit12(1'b0), .s0_asid(10'b0),
+    .s1_vppn(19'b0), .s1_va_bit12(1'b0), .s1_asid(10'b0),
+    .invtlb_valid(1'b0), .invtlb_op(5'b0),
+    .we(tlb_we),
+    .w_index(tlb_index),
+    .w_e(tlb_entry_e),
+    .w_vppn(tlb_vppn),
+    .w_ps(tlb_ps),
+    .w_asid(tlb_asid),
+    .w_g(tlb_elo0[6] & tlb_elo1[6]),
+    .w_ppn0(tlb_elo0[27:8]), .w_plv0(tlb_elo0[3:2]), .w_mat0(tlb_elo0[5:4]),
+    .w_d0(tlb_elo0[1]), .w_v0(tlb_elo0[0]),
+    .w_ppn1(tlb_elo1[27:8]), .w_plv1(tlb_elo1[3:2]), .w_mat1(tlb_elo1[5:4]),
+    .w_d1(tlb_elo1[1]), .w_v1(tlb_elo1[0]),
+    .r_index(tlb_index),
+    .r_e(tlbrd_e),
+    .r_ps(tlbrd_ps),
+    .r_asid(tlbrd_asid),
+    .r_vppn(tlbrd_vppn),
+    .r_g(tlbrd_g),
+    .r_ppn0(tlbrd_ppn0),
+    .r_mat0(tlbrd_mat0),
+    .r_plv0(tlbrd_plv0),
+    .r_d0(tlbrd_d0),
+    .r_v0(tlbrd_v0),
+    .r_ppn1(tlbrd_ppn1),
+    .r_mat1(tlbrd_mat1),
+    .r_plv1(tlbrd_plv1),
+    .r_d1(tlbrd_d1),
+    .r_v1(tlbrd_v1)
 );
 
 endmodule
