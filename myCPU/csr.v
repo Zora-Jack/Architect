@@ -63,6 +63,7 @@ localparam CSR_ASID   = 14'h0018;
 localparam CSR_TLBRENTRY = 14'h0088;
 localparam CSR_DMW0 = 14'h0180;
 localparam CSR_DMW1 = 14'h0181;
+localparam [5:0] ECODE_TLBR = 6'h3f;
 localparam [31:0] DMW_VALID_MASK = 32'hEE00_0039;
 
 reg [1:0]   csr_crmd_plv;
@@ -102,6 +103,9 @@ reg [9:0]  csr_asid_asid;
 reg [25:0] csr_tlbrentry_pa;
 reg [31:0] csr_dmw0;
 reg [31:0] csr_dmw1;
+wire wb_tlbr;
+
+assign wb_tlbr = wb_ex && (wb_ecode == ECODE_TLBR);
 
 wire [12:0] csr_estat_is = {1'b0, csr_estat_ti, 1'b0,
                            csr_estat_hwi, csr_estat_is10};
@@ -153,7 +157,7 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09))
+    if (wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09 || wb_ecode == ECODE_TLBR))
         csr_badv <= wb_vaddr;
 end
 
@@ -182,10 +186,18 @@ always @(posedge clk) begin
     else if (wb_ex)begin
         csr_crmd_plv <= 2'b0;
         csr_crmd_ie  <= 1'b0;
+        if (wb_tlbr)begin
+            csr_crmd_da <= 1'b1;
+            csr_crmd_pg <= 1'b0;
+        end
     end
     else if (ertn_flush)begin
         csr_crmd_plv <= csr_prmd_pplv;
         csr_crmd_ie  <= csr_prmd_pie;
+        if (csr_estat_ecode==ECODE_TLBR)begin
+            csr_crmd_da <= 1'b0;
+            csr_crmd_pg <= 1'b1;
+        end
     end
     else if(csr_we && csr_num==CSR_CRMD)begin
         csr_crmd_plv <= (csr_wmask[1:0] & csr_wvalue[1:0])|(~csr_wmask[1:0] & csr_crmd_plv);
@@ -272,6 +284,9 @@ end
 always @(posedge clk)begin
     if (reset)begin
         csr_tlbehi_vppn <= 19'b0;
+    end
+    else if(wb_tlbr)begin
+        csr_tlbehi_vppn <= wb_vaddr[31:13];
     end
     else if (tlbrd_we) begin
         csr_tlbehi_vppn <= tlbrd_e ? tlbrd_vppn : 19'b0;
@@ -379,7 +394,7 @@ assign csr_rvalue = {32{(csr_num==CSR_CRMD)}} & (csr_crmd_rvalue) |
                     {32{(csr_num==CSR_DMW0)}} & csr_dmw0|
                     {32{(csr_num==CSR_DMW1)}} & csr_dmw1;
 
-assign ex_entry = csr_eentry_rvalue;
+assign ex_entry = wb_tlbr ? csr_tlbrentry_rvalue : csr_eentry_rvalue;
 assign ertn_entry = csr_era_pc;
 
 assign csr_estat_rvalue = {1'b0,csr_estat_esubcode,csr_estat_ecode,3'b0,csr_estat_is};

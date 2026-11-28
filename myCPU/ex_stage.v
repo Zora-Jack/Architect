@@ -1,5 +1,6 @@
 // ID/EX registers, execution units and the address phase of data accesses.
 module ex_stage(
+    input  wire        data_tlb_miss,
     input  wire        clk,
     input  wire        reset,
     input  wire        data_sram_addr_ok,
@@ -94,6 +95,7 @@ module ex_stage(
 
 wire        ex_store_allowed;
 wire        ex_is_mem;
+wire        ex_tlbr;
 wire        ex_ale;
 reg [4:0]  id_ex_invtlb_op;
 reg [63:0] stable_counter;
@@ -242,6 +244,7 @@ assign op_result = id_ex_is_counter ? id_ex_counter_value :
                     id_ex_is_div ? div_result:alu_result;
 assign tlb_fill_index = stable_counter[3:0];
 
+assign ex_tlbr = id_ex_valid && ex_is_mem && !id_ex_refetch && !id_ex_exception && !ex_ale && data_tlb_miss;
 
 // 字访问检查低两位，半字访问检查最低位；字节访问始终对齐。
 assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
@@ -249,8 +252,9 @@ assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
                   && (|alu_result[1:0])) ||
                  ((id_ex_mem_re_loc == 4'b0011 || id_ex_mem_we == 4'b0011)
                   && alu_result[0]));
-assign ex_exception = id_ex_exception || ex_ale;
-assign ex_ecode = id_ex_exception ? id_ex_ecode : 6'h09;
+assign ex_exception = id_ex_exception || ex_ale || ex_tlbr;
+assign ex_ecode = id_ex_exception ? id_ex_ecode :
+                    ex_tlbr ? 6'h3f : 6'h09;
 
 assign ex_is_mem = id_ex_res_from_mem || (|id_ex_mem_we);
 

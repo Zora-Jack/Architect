@@ -39,6 +39,7 @@ module id_stage(
     input  wire [13:0] mem_wb_csr_num,
     input  wire        if_to_id_valid,
     input  wire        if_to_id_adef,
+    input  wire        if_to_id_tlbr,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
     output wire        br_taken,
@@ -174,6 +175,7 @@ wire        mem_load_wait;
 wire        inst_break;
 wire        inst_rdcntvl_w;
 reg        id_adef;
+reg        id_tlbr;
 reg         refetch_pending;
 wire        id_changes_mmu;
 wire        id_fire;
@@ -232,6 +234,7 @@ always @(posedge clk) begin
     if (reset || fetch_redirect) begin
         if_id_valid <= 1'b0;
         id_adef <= 1'b0;
+        id_tlbr <= 1'b0;
     end
     else if (id_allowin) begin
         if_id_valid <= if_to_id_valid;
@@ -239,9 +242,11 @@ always @(posedge clk) begin
             pc_reg     <= if_to_id_pc;
             if_id_inst <= if_to_id_inst;
             id_adef    <= if_to_id_adef;
+            id_tlbr    <= if_to_id_tlbr;
         end
         else begin
             id_adef <= 1'b0;
+            id_tlbr <= 1'b0;
         end
     end
 end
@@ -339,9 +344,10 @@ assign inst_rdcntvl_w = Inst[31:10] == 22'h000018 && rj == 5'b0 && rd != 5'b0;
 assign inst_rdcntvh_w = Inst[31:10] == 22'h000019 && rj == 5'b0;
 assign inst_counter = inst_rdcntvl_w || inst_rdcntvh_w;
 
-assign id_exception = has_int || id_adef || inst_syscall || inst_break || !inst_valid_decode;
+assign id_exception = has_int || id_adef || id_tlbr || inst_syscall || inst_break || !inst_valid_decode;
 assign id_ecode = has_int ? 6'h00 :
                   id_adef ? 6'h08 :
+                  id_tlbr ? 6'h3f :
                   inst_syscall ? 6'h0b :
                   inst_break ? 6'h0c : 6'h0d;
 

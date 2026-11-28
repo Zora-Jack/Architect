@@ -72,6 +72,8 @@ wire [15:0] load_half;
 wire [31:0] load_byte_result;
 wire [31:0] load_half_result;
 
+wire ex_fetch_addr_fault = id_ex_exception &&
+                           ((id_ex_ecode == 6'h08) || (id_ex_ecode == 6'h3f));
 always @(posedge clk)begin
     if (reset || pipeline_flush) begin
         ex_mem_valid <= 1'b0;
@@ -98,7 +100,7 @@ always @(posedge clk)begin
         ex_mem_tlbrd<= id_ex_tlbrd;
         ex_mem_exception <= ex_exception;
         ex_mem_ecode <= ex_ecode;
-        ex_mem_vaddr <= id_ex_ecode == 6'h08 && id_ex_exception ? id_ex_pc : alu_result;
+        ex_mem_vaddr <= ex_fetch_addr_fault ? id_ex_pc : alu_result;
         ex_mem_op_result <= op_result;
         ex_mem_res_from_mem <= id_ex_res_from_mem;
         ex_mem_gr_we <= id_ex_gr_we;

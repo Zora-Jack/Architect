@@ -1,5 +1,6 @@
 // Pre-IF issues addresses; IF tracks the response and holds it across ID stalls.
 module if_stage(
+    input  wire        fetch_tlb_miss,
     input  wire        clk,
     input  wire        reset,
     input  wire        inst_sram_addr_ok,
@@ -20,6 +21,7 @@ module if_stage(
     output wire        fetch_redirect,
     output wire        if_to_id_valid,
     output wire        if_to_id_adef,
+    output wire        if_to_id_tlbr,
     output wire [31:0] if_to_id_pc,
     output wire [31:0] if_to_id_inst
 );
@@ -35,15 +37,24 @@ reg [31:0] fetch_buf_inst;
 reg [31:0] fetch_buf_pc;
 reg        fetch_adef;
 reg        fetch_buf_adef;
+reg        fetch_tlbr;
+reg        fetch_buf_tlbr;
 reg        fetch_pending;
 reg        fetch_buf_valid;
 wire        fetch_fire;
 wire        pre_if_adef;
+wire        pre_if_tlbr;
+wire        pre_if_fault;
+wire        fetch_fault;
 
 // ADEF 仍生成流水项，但不访问指令 RAM。
-assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_adef);
+assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_fault);
 assign pre_if_adef = (fetch_vaddr[1:0] != 2'b0);
-assign inst_sram_req = fetch_can_issue && !pre_if_adef;
+assign pre_if_tlbr = !pre_if_adef && fetch_tlb_miss;
+assign pre_if_fault = pre_if_adef || pre_if_tlbr;
+assign fetch_fault = fetch_adef || fetch_tlbr;
+
+assign inst_sram_req = fetch_can_issue && !pre_if_fault;
 assign inst_sram_wr = 1'b0;
 assign inst_sram_size = 2'b10;
 assign inst_sram_wstrb = 4'b0000;
@@ -51,7 +62,7 @@ assign fetch_vaddr = br_taken ? br_target : pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
 assign fetch_redirect = pipeline_flush || br_taken;
-assign fetch_ready_go = !fetch_discard && (fetch_adef || fetch_buf_valid || inst_sram_data_ok);
+assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
 assign fetch_can_issue = !reset && !stall && !pipeline_flush
@@ -62,6 +73,7 @@ always @(posedge clk) begin
         fetch_pending <= 1'b0;
         fetch_pc      <= 32'b0;
         fetch_adef    <= 1'b0;
+        fetch_tlbr    <= 1'b0;
         fetch_discard <= 1'b0;
     end
     else begin
@@ -82,11 +94,12 @@ always @(posedge clk) begin
         if (fetch_fire)begin
             fetch_pc <= fetch_vaddr;
             fetch_adef <= pre_if_adef;
+            fetch_tlbr <= pre_if_tlbr;
         end
 
         if (inst_sram_data_ok)
             fetch_discard <= 1'b0;
-        else if(fetch_redirect && fetch_pending && !fetch_adef && !fetch_buf_valid)
+        else if(fetch_redirect && fetch_pending && !fetch_fault && !fetch_buf_valid)
             fetch_discard <= 1'b1;
 
     end
@@ -103,15 +116,17 @@ always @(posedge clk) begin
             && fetch_ready_go
             && !fetch_buf_valid) begin
         fetch_buf_valid <= 1'b1;
-        fetch_buf_inst  <= fetch_adef ? 32'b0 : inst_sram_rdata;
+        fetch_buf_inst  <= fetch_fault ? 32'b0 : inst_sram_rdata;
         fetch_buf_pc    <= fetch_pc;
         fetch_buf_adef  <= fetch_adef;
+        fetch_buf_tlbr  <= fetch_tlbr;
     end
 end
 
 assign if_to_id_valid = fetch_pending && fetch_ready_go;
 assign if_to_id_pc    = fetch_buf_valid ? fetch_buf_pc   : fetch_pc;
-assign if_to_id_inst  = fetch_buf_valid ? fetch_buf_inst : (fetch_adef ? 32'b0 : inst_sram_rdata);
+assign if_to_id_inst  = fetch_buf_valid ? fetch_buf_inst : (fetch_fault ? 32'b0 : inst_sram_rdata);
 assign if_to_id_adef  = fetch_buf_valid ? fetch_buf_adef : fetch_adef;
+assign if_to_id_tlbr  = fetch_buf_valid ? fetch_buf_tlbr : fetch_tlbr;
 
 endmodule

@@ -202,6 +202,7 @@ wire        mem_wb_csr_we;
 wire [13:0] mem_wb_csr_num;
 wire        if_to_id_valid;
 wire        if_to_id_adef;
+wire        if_to_id_tlbr;
 wire [31:0] if_to_id_pc;
 wire [31:0] if_to_id_inst;
 wire [31:0] fetch_vaddr;
@@ -230,12 +231,19 @@ wire [18:0] s1_vppn;
 wire        s1_va_bit12;
 wire [9:0]  s1_asid;
 wire        direct_addr_mode;
+wire        mapped_addr_mode;
+wire        fetch_tlb_miss;
+wire        data_tlb_miss;
 wire        fetch_dmw_hit;
 wire        data_dmw_hit;
 
 assign direct_addr_mode = crmd_da && !crmd_pg;
+assign mapped_addr_mode = !crmd_da && crmd_pg;
 assign fetch_dmw_hit = fetch_dmw0_hit || fetch_dmw1_hit;
 assign data_dmw_hit = data_dmw0_hit || data_dmw1_hit;
+
+assign fetch_tlb_miss = mapped_addr_mode && !fetch_dmw_hit && !s0_found;
+assign data_tlb_miss = mapped_addr_mode && !data_dmw_hit && !tlbsrch_found;
 
 assign inst_sram_addr = direct_addr_mode ? fetch_vaddr :
                         fetch_dmw_hit ? fetch_dmw_paddr: fetch_tlb_paddr;
@@ -243,6 +251,8 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
                         data_dmw_hit ? data_dmw_paddr : data_tlb_paddr;
 
 if_stage u_if_stage (
+    .fetch_tlb_miss(fetch_tlb_miss),
+    .if_to_id_tlbr(if_to_id_tlbr),
     .clk(clk),
     .reset(reset),
     .inst_sram_addr_ok(inst_sram_addr_ok),
@@ -268,6 +278,7 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .if_to_id_tlbr(if_to_id_tlbr),
     .clk(clk),
     .reset(reset),
     .wb_result(wb_result),
@@ -355,6 +366,7 @@ id_stage u_id_stage (
 );
 
 ex_stage u_ex_stage (
+    .data_tlb_miss(data_tlb_miss),
     .ex_invtlb_valid(ex_invtlb_valid),
     .id_ex_invtlb(id_ex_invtlb),
     .ex_invtlb_op(ex_invtlb_op),
