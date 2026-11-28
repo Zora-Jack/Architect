@@ -575,7 +575,7 @@ assign rj_l_rd = (br_rj_value[31] ^ br_rkd_value[31])
               : rj_lu_rd;
 assign rj_ge_rd  = ~rj_l_rd;
 assign rj_geu_rd = ~rj_lu_rd;
-assign br_taken = (   inst_beq  &&  rj_eq_rd
+assign br_taken = (inst_beq && rj_eq_rd
                    || inst_bne  && !rj_eq_rd
                    || inst_blt  &&  rj_l_rd
                    || inst_bge  &&  rj_ge_rd

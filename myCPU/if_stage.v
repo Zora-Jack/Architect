@@ -70,14 +70,14 @@ assign inst_sram_req = fetch_can_issue && !pre_if_fault;
 assign inst_sram_wr = 1'b0;
 assign inst_sram_size = 2'b10;
 assign inst_sram_wstrb = 4'b0000;
-assign fetch_vaddr = br_taken ? br_target : pc;
+assign fetch_vaddr = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
 assign fetch_redirect = pipeline_flush || br_taken;
 assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
-assign fetch_can_issue = !reset && !stall && !pipeline_flush
+assign fetch_can_issue = !reset && !stall && !fetch_redirect
                             && !fetch_discard && fetch_allowin;
 always @(posedge clk) begin
     if (reset) begin
@@ -93,15 +93,13 @@ always @(posedge clk) begin
     else begin
         if (pipeline_flush)
             pc <= redirect_pc;
-        else if (fetch_fire)
-            pc <= fetch_vaddr + 32'd4;
         else if (br_taken)
             pc <= br_target;
+        else if (fetch_fire)
+            pc <= pc + 32'd4;
 
-        if (pipeline_flush)
+        if (fetch_redirect)
             fetch_pending <= 1'b0;
-        else if (br_taken)
-            fetch_pending <= fetch_fire;
         else if (fetch_allowin)
             fetch_pending <= fetch_fire;
 
