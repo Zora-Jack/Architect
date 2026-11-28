@@ -203,6 +203,8 @@ wire [13:0] mem_wb_csr_num;
 wire        if_to_id_valid;
 wire        if_to_id_adef;
 wire        if_to_id_tlbr;
+wire        if_to_id_pif;
+wire        if_to_id_ppi;
 wire [31:0] if_to_id_pc;
 wire [31:0] if_to_id_inst;
 wire [31:0] fetch_vaddr;
@@ -213,6 +215,11 @@ wire [1:0]  current_plv;
 wire [31:0] dmw0;
 wire [31:0] dmw1;
 wire        s0_found;
+wire        s0_v;
+wire [1:0]  s0_plv;
+wire        s1_v;
+wire [1:0]  s1_plv;
+wire        s1_d;
 wire [19:0] s0_ppn;
 wire [5:0]  s0_ps;
 wire [19:0] s1_ppn;
@@ -234,6 +241,10 @@ wire        direct_addr_mode;
 wire        mapped_addr_mode;
 wire        fetch_tlb_miss;
 wire        data_tlb_miss;
+wire        fetch_uses_tlb;
+wire        data_uses_tlb;
+wire        fetch_page_invalid;
+wire        fetch_page_priv;
 wire        fetch_dmw_hit;
 wire        data_dmw_hit;
 
@@ -241,9 +252,24 @@ assign direct_addr_mode = crmd_da && !crmd_pg;
 assign mapped_addr_mode = !crmd_da && crmd_pg;
 assign fetch_dmw_hit = fetch_dmw0_hit || fetch_dmw1_hit;
 assign data_dmw_hit = data_dmw0_hit || data_dmw1_hit;
+//是否使用tlb
+assign fetch_uses_tlb = mapped_addr_mode && !fetch_dmw_hit;
+assign data_uses_tlb = mapped_addr_mode && !data_dmw_hit;
+//是否有tlb miss
+assign fetch_tlb_miss = fetch_uses_tlb && !s0_found;
+assign data_tlb_miss = data_uses_tlb && !tlbsrch_found;
+//对应页是否存在
+assign fetch_page_invalid = fetch_uses_tlb && s0_found && !s0_v;
+//权限是否正确
+assign fetch_page_priv = fetch_uses_tlb && s0_found && s0_v && (current_plv > s0_plv);
 
-assign fetch_tlb_miss = mapped_addr_mode && !fetch_dmw_hit && !s0_found;
-assign data_tlb_miss = mapped_addr_mode && !data_dmw_hit && !tlbsrch_found;
+
+wire data_page_invalid = data_uses_tlb && tlbsrch_found && !s1_v;
+wire data_page_priv    = data_uses_tlb && tlbsrch_found && s1_v &&
+                         (current_plv > s1_plv);
+wire data_page_clean   = data_uses_tlb && tlbsrch_found && s1_v &&
+                         (current_plv <= s1_plv) && !s1_d;
+
 
 assign inst_sram_addr = direct_addr_mode ? fetch_vaddr :
                         fetch_dmw_hit ? fetch_dmw_paddr: fetch_tlb_paddr;
@@ -252,6 +278,10 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
 
 if_stage u_if_stage (
     .fetch_tlb_miss(fetch_tlb_miss),
+    .fetch_page_invalid(fetch_page_invalid),
+    .fetch_page_priv(fetch_page_priv),
+    .if_to_id_pif(if_to_id_pif),
+    .if_to_id_ppi(if_to_id_ppi),
     .if_to_id_tlbr(if_to_id_tlbr),
     .clk(clk),
     .reset(reset),
@@ -278,6 +308,8 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .if_to_id_pif(if_to_id_pif),
+    .if_to_id_ppi(if_to_id_ppi),
     .if_to_id_tlbr(if_to_id_tlbr),
     .clk(clk),
     .reset(reset),
@@ -367,6 +399,9 @@ id_stage u_id_stage (
 
 ex_stage u_ex_stage (
     .data_tlb_miss(data_tlb_miss),
+    .data_page_invalid(data_page_invalid),
+    .data_page_priv(data_page_priv),
+    .data_page_clean(data_page_clean),
     .ex_invtlb_valid(ex_invtlb_valid),
     .id_ex_invtlb(id_ex_invtlb),
     .ex_invtlb_op(ex_invtlb_op),
@@ -646,8 +681,10 @@ tlb u_tlb (
     .clk(clk),
     .s0_vppn(fetch_vaddr[31:13]), .s0_va_bit12(fetch_vaddr[12]), .s0_asid(tlb_asid),
     .s0_found(s0_found), .s0_ppn(s0_ppn), .s0_ps(s0_ps),
+    .s0_v(s0_v), .s0_plv(s0_plv),
     .s1_vppn(s1_vppn), .s1_va_bit12(s1_va_bit12), .s1_asid(s1_asid),
     .s1_found(tlbsrch_found), .s1_index(tlbsrch_index),
+    .s1_v(s1_v), .s1_plv(s1_plv), .s1_d(s1_d),
     .s1_ppn(s1_ppn), .s1_ps(s1_ps),
     .invtlb_valid(ex_invtlb_valid), .invtlb_op(ex_invtlb_op),
     .we(tlb_we),

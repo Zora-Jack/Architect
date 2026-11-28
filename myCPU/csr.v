@@ -63,7 +63,7 @@ localparam CSR_ASID   = 14'h0018;
 localparam CSR_TLBRENTRY = 14'h0088;
 localparam CSR_DMW0 = 14'h0180;
 localparam CSR_DMW1 = 14'h0181;
-localparam [5:0] ECODE_TLBR = 6'h3f;
+localparam [5:0] ECODE_TLBR = 6'h3f;  // TLBR：TLB 重填异常，查找时没有匹配表项
 localparam [31:0] DMW_VALID_MASK = 32'hEE00_0039;
 
 reg [1:0]   csr_crmd_plv;
@@ -106,6 +106,12 @@ reg [31:0] csr_dmw1;
 wire wb_tlbr;
 
 assign wb_tlbr = wb_ex && (wb_ecode == ECODE_TLBR);
+wire wb_page_fault = wb_ex &&
+                     ((wb_ecode == 6'h01) ||  // PIL：读数据时页无效（V=0）
+                      (wb_ecode == 6'h02) ||  // PIS：写数据时页无效（V=0）
+                      (wb_ecode == 6'h03) ||  // PIF：取指时页无效（V=0）
+                      (wb_ecode == 6'h04) ||  // PME：页修改异常，向 D=0 的有效页写数据
+                      (wb_ecode == 6'h07));   // PPI：页特权等级不合规，当前 PLV 大于页 PLV
 
 wire [12:0] csr_estat_is = {1'b0, csr_estat_ti, 1'b0,
                            csr_estat_hwi, csr_estat_is10};
@@ -157,7 +163,7 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if (wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09 || wb_ecode == ECODE_TLBR))
+    if ((wb_ex && (wb_ecode == 6'h08 || wb_ecode == 6'h09)) || wb_tlbr || wb_page_fault)  // 0x08: ADEF, 0x09: ALE
         csr_badv <= wb_vaddr;
 end
 
@@ -168,7 +174,7 @@ assign crmd_pg = csr_crmd_pg;
 assign dmw0 = csr_dmw0;
 assign dmw1 = csr_dmw1;
 assign tlb_index   = csr_tlbidx_index;
-assign tlb_entry_e = (csr_estat_ecode == 6'h3f) | ~csr_tlbidx_ne;
+assign tlb_entry_e = (csr_estat_ecode == 6'h3f) | ~csr_tlbidx_ne;  // TLBR
 assign tlb_ps      = csr_tlbidx_ps;
 assign tlb_vppn    = csr_tlbehi_vppn;
 assign tlb_asid    = csr_asid_asid;
@@ -285,7 +291,7 @@ always @(posedge clk)begin
     if (reset)begin
         csr_tlbehi_vppn <= 19'b0;
     end
-    else if(wb_tlbr)begin
+    else if(wb_tlbr || wb_page_fault)begin
         csr_tlbehi_vppn <= wb_vaddr[31:13];
     end
     else if (tlbrd_we) begin

@@ -40,6 +40,8 @@ module id_stage(
     input  wire        if_to_id_valid,
     input  wire        if_to_id_adef,
     input  wire        if_to_id_tlbr,
+    input  wire        if_to_id_pif,
+    input  wire        if_to_id_ppi,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
     output wire        br_taken,
@@ -176,6 +178,8 @@ wire        inst_break;
 wire        inst_rdcntvl_w;
 reg        id_adef;
 reg        id_tlbr;
+reg        id_pif;
+reg        id_ppi;
 reg         refetch_pending;
 wire        id_changes_mmu;
 wire        id_fire;
@@ -235,6 +239,8 @@ always @(posedge clk) begin
         if_id_valid <= 1'b0;
         id_adef <= 1'b0;
         id_tlbr <= 1'b0;
+        id_pif  <= 1'b0;
+        id_ppi  <= 1'b0;
     end
     else if (id_allowin) begin
         if_id_valid <= if_to_id_valid;
@@ -243,10 +249,14 @@ always @(posedge clk) begin
             if_id_inst <= if_to_id_inst;
             id_adef    <= if_to_id_adef;
             id_tlbr    <= if_to_id_tlbr;
+            id_pif     <= if_to_id_pif;
+            id_ppi     <= if_to_id_ppi;
         end
         else begin
             id_adef <= 1'b0;
             id_tlbr <= 1'b0;
+            id_pif  <= 1'b0;
+            id_ppi  <= 1'b0;
         end
     end
 end
@@ -344,12 +354,16 @@ assign inst_rdcntvl_w = Inst[31:10] == 22'h000018 && rj == 5'b0 && rd != 5'b0;
 assign inst_rdcntvh_w = Inst[31:10] == 22'h000019 && rj == 5'b0;
 assign inst_counter = inst_rdcntvl_w || inst_rdcntvh_w;
 
-assign id_exception = has_int || id_adef || id_tlbr || inst_syscall || inst_break || !inst_valid_decode;
-assign id_ecode = has_int ? 6'h00 :
-                  id_adef ? 6'h08 :
-                  id_tlbr ? 6'h3f :
-                  inst_syscall ? 6'h0b :
-                  inst_break ? 6'h0c : 6'h0d;
+assign id_exception = has_int || id_adef || id_tlbr || id_pif || id_ppi ||
+                      inst_syscall || inst_break || !inst_valid_decode;
+assign id_ecode = has_int ? 6'h00 :       // INT：中断
+                  id_adef ? 6'h08 :       // ADEF：取指地址错，本实验中为 PC 未按字对齐
+                  id_tlbr ? 6'h3f :       // TLBR
+                  id_pif  ? 6'h03 :       // PIF
+                  id_ppi  ? 6'h07 :       // PPI
+                  inst_syscall ? 6'h0b :  // SYS：系统调用
+                  inst_break ? 6'h0c :    // BRK：断点异常
+                               6'h0d;     // INE：指令不存在
 
 assign alu_op[ 0] = inst_add_w | inst_addi_w | inst_ld | inst_st
                     | inst_jirl | inst_bl | inst_pcaddu12i;

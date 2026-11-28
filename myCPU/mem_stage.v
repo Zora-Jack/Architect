@@ -73,7 +73,10 @@ wire [31:0] load_byte_result;
 wire [31:0] load_half_result;
 
 wire ex_fetch_addr_fault = id_ex_exception &&
-                           ((id_ex_ecode == 6'h08) || (id_ex_ecode == 6'h3f));
+                           ((id_ex_ecode == 6'h08) ||  // ADEF
+                            (id_ex_ecode == 6'h3f) ||  // 取指 TLBR
+                            (id_ex_ecode == 6'h03) ||  // PIF
+                            (id_ex_ecode == 6'h07));   // 取指 PPI
 always @(posedge clk)begin
     if (reset || pipeline_flush) begin
         ex_mem_valid <= 1'b0;

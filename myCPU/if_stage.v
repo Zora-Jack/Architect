@@ -1,6 +1,8 @@
 // Pre-IF issues addresses; IF tracks the response and holds it across ID stalls.
 module if_stage(
     input  wire        fetch_tlb_miss,
+    input  wire        fetch_page_invalid,
+    input  wire        fetch_page_priv,
     input  wire        clk,
     input  wire        reset,
     input  wire        inst_sram_addr_ok,
@@ -22,6 +24,8 @@ module if_stage(
     output wire        if_to_id_valid,
     output wire        if_to_id_adef,
     output wire        if_to_id_tlbr,
+    output wire        if_to_id_pif,
+    output wire        if_to_id_ppi,
     output wire [31:0] if_to_id_pc,
     output wire [31:0] if_to_id_inst
 );
@@ -39,11 +43,17 @@ reg        fetch_adef;
 reg        fetch_buf_adef;
 reg        fetch_tlbr;
 reg        fetch_buf_tlbr;
+reg        fetch_pif;
+reg        fetch_ppi;
+reg        fetch_buf_pif;
+reg        fetch_buf_ppi;
 reg        fetch_pending;
 reg        fetch_buf_valid;
 wire        fetch_fire;
 wire        pre_if_adef;
 wire        pre_if_tlbr;
+wire        pre_if_pif;
+wire        pre_if_ppi;
 wire        pre_if_fault;
 wire        fetch_fault;
 
@@ -51,8 +61,10 @@ wire        fetch_fault;
 assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_fault);
 assign pre_if_adef = (fetch_vaddr[1:0] != 2'b0);
 assign pre_if_tlbr = !pre_if_adef && fetch_tlb_miss;
-assign pre_if_fault = pre_if_adef || pre_if_tlbr;
-assign fetch_fault = fetch_adef || fetch_tlbr;
+assign pre_if_pif = !pre_if_adef && fetch_page_invalid;
+assign pre_if_ppi = !pre_if_adef && fetch_page_priv;
+assign pre_if_fault = pre_if_adef || pre_if_tlbr || pre_if_pif || pre_if_ppi;
+assign fetch_fault = fetch_adef || fetch_tlbr || fetch_pif || fetch_ppi;
 
 assign inst_sram_req = fetch_can_issue && !pre_if_fault;
 assign inst_sram_wr = 1'b0;
@@ -74,6 +86,8 @@ always @(posedge clk) begin
         fetch_pc      <= 32'b0;
         fetch_adef    <= 1'b0;
         fetch_tlbr    <= 1'b0;
+        fetch_pif     <= 1'b0;
+        fetch_ppi     <= 1'b0;
         fetch_discard <= 1'b0;
     end
     else begin
@@ -95,6 +109,8 @@ always @(posedge clk) begin
             fetch_pc <= fetch_vaddr;
             fetch_adef <= pre_if_adef;
             fetch_tlbr <= pre_if_tlbr;
+            fetch_pif  <= pre_if_pif;
+            fetch_ppi  <= pre_if_ppi;
         end
 
         if (inst_sram_data_ok)
@@ -120,6 +136,8 @@ always @(posedge clk) begin
         fetch_buf_pc    <= fetch_pc;
         fetch_buf_adef  <= fetch_adef;
         fetch_buf_tlbr  <= fetch_tlbr;
+        fetch_buf_pif   <= fetch_pif;
+        fetch_buf_ppi   <= fetch_ppi;
     end
 end
 
@@ -128,5 +146,7 @@ assign if_to_id_pc    = fetch_buf_valid ? fetch_buf_pc   : fetch_pc;
 assign if_to_id_inst  = fetch_buf_valid ? fetch_buf_inst : (fetch_fault ? 32'b0 : inst_sram_rdata);
 assign if_to_id_adef  = fetch_buf_valid ? fetch_buf_adef : fetch_adef;
 assign if_to_id_tlbr  = fetch_buf_valid ? fetch_buf_tlbr : fetch_tlbr;
+assign if_to_id_pif   = fetch_buf_valid ? fetch_buf_pif  : fetch_pif;
+assign if_to_id_ppi   = fetch_buf_valid ? fetch_buf_ppi  : fetch_ppi;
 
 endmodule

@@ -1,6 +1,9 @@
 // ID/EX registers, execution units and the address phase of data accesses.
 module ex_stage(
     input  wire        data_tlb_miss,
+    input  wire        data_page_invalid,
+    input  wire        data_page_priv,
+    input  wire        data_page_clean,
     input  wire        clk,
     input  wire        reset,
     input  wire        data_sram_addr_ok,
@@ -244,7 +247,13 @@ assign op_result = id_ex_is_counter ? id_ex_counter_value :
                     id_ex_is_div ? div_result:alu_result;
 assign tlb_fill_index = stable_counter[3:0];
 
-assign ex_tlbr = id_ex_valid && ex_is_mem && !id_ex_refetch && !id_ex_exception && !ex_ale && data_tlb_miss;
+wire ex_check_page = id_ex_valid && ex_is_mem && !id_ex_refetch && !id_ex_exception && !ex_ale;
+wire ex_is_store = |id_ex_mem_we;
+assign ex_tlbr = ex_check_page && data_tlb_miss;
+wire ex_pil = ex_check_page && id_ex_res_from_mem && data_page_invalid;
+wire ex_pis = ex_check_page && ex_is_store        && data_page_invalid;
+wire ex_ppi = ex_check_page && data_page_priv;
+wire ex_pme = ex_check_page && ex_is_store        && data_page_clean;
 
 // 字访问检查低两位，半字访问检查最低位；字节访问始终对齐。
 assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
@@ -252,9 +261,16 @@ assign ex_ale = (id_ex_res_from_mem || (|id_ex_mem_we)) &&
                   && (|alu_result[1:0])) ||
                  ((id_ex_mem_re_loc == 4'b0011 || id_ex_mem_we == 4'b0011)
                   && alu_result[0]));
-assign ex_exception = id_ex_exception || ex_ale || ex_tlbr;
+assign ex_exception = id_ex_exception || ex_ale || ex_tlbr ||
+                      ex_pil || ex_pis || ex_ppi || ex_pme;
 assign ex_ecode = id_ex_exception ? id_ex_ecode :
-                    ex_tlbr ? 6'h3f : 6'h09;
+                  ex_ale  ? 6'h09 :  // ALE：访存地址未按访问宽度对齐
+                  ex_tlbr ? 6'h3f :  // TLBR
+                  ex_pil  ? 6'h01 :  // PIL
+                  ex_pis  ? 6'h02 :  // PIS
+                  ex_ppi  ? 6'h07 :  // PPI
+                  ex_pme  ? 6'h04 :  // PME
+                            6'h00;   // ex_exception=0 时的默认值
 
 assign ex_is_mem = id_ex_res_from_mem || (|id_ex_mem_we);
 
