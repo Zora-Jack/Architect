@@ -50,7 +50,7 @@ module ex_stage(
     output wire        data_sram_wr,
     output wire [1:0]  data_sram_size,
     output wire [3:0]  data_sram_wstrb,
-    output wire [31:0] data_sram_addr,
+    output wire [31:0] data_vaddr,
     output wire [31:0] data_sram_wdata,
     output wire        data_addr_fire,
     output wire        ex_exception,
@@ -87,6 +87,7 @@ module ex_stage(
     output wire [9:0] ex_invtlb_asid,
     output wire [18:0] ex_invtlb_vppn,
     output reg        id_ex_tlbsrch,
+    output reg        id_ex_invtlb,
     output reg        id_ex_tlbfill,
     output reg        id_ex_tlbrd
 );
@@ -94,7 +95,6 @@ module ex_stage(
 wire        ex_store_allowed;
 wire        ex_is_mem;
 wire        ex_ale;
-reg        id_ex_invtlb;
 reg [4:0]  id_ex_invtlb_op;
 reg [63:0] stable_counter;
 wire        ex_ready_go;
@@ -265,7 +265,7 @@ assign data_sram_size  = ((id_ex_mem_re_loc==4'b0001)||
                          ((id_ex_mem_re_loc==4'b0011)||
                             (id_ex_mem_we  ==4'b0011))?2'b01:2'b10;
 assign data_sram_wstrb = ex_store_allowed ? (id_ex_mem_we<<alu_result[1:0]):4'b0000;
-assign data_sram_addr  = alu_result;
+assign data_vaddr = alu_result;
 // Replicate store data; byte write enables select the addressed lanes.
 assign data_sram_wdata = (id_ex_mem_we == 4'b0001) ? {4{id_ex_rkd_value[7:0]}} :
                          (id_ex_mem_we == 4'b0011) ? {2{id_ex_rkd_value[15:0]}} :

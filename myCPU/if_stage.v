@@ -15,7 +15,7 @@ module if_stage(
     output wire        inst_sram_wr,
     output wire [1:0]  inst_sram_size,
     output wire [3:0]  inst_sram_wstrb,
-    output wire [31:0] inst_sram_addr,
+    output wire [31:0] fetch_vaddr,
     output wire [31:0] inst_sram_wdata,
     output wire        fetch_redirect,
     output wire        if_to_id_valid,
@@ -42,12 +42,12 @@ wire        pre_if_adef;
 
 // ADEF 仍生成流水项，但不访问指令 RAM。
 assign fetch_fire = inst_addr_fire || (fetch_can_issue && pre_if_adef);
-assign pre_if_adef = (inst_sram_addr[1:0] != 2'b0);
+assign pre_if_adef = (fetch_vaddr[1:0] != 2'b0);
 assign inst_sram_req = fetch_can_issue && !pre_if_adef;
 assign inst_sram_wr = 1'b0;
 assign inst_sram_size = 2'b10;
 assign inst_sram_wstrb = 4'b0000;
-assign inst_sram_addr  = br_taken ? br_target:pc;
+assign fetch_vaddr = br_taken ? br_target : pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
 assign fetch_redirect = pipeline_flush || br_taken;
@@ -68,7 +68,7 @@ always @(posedge clk) begin
         if (pipeline_flush)
             pc <= redirect_pc;
         else if (fetch_fire)
-            pc <= inst_sram_addr + 32'd4;
+            pc <= fetch_vaddr + 32'd4;
         else if (br_taken)
             pc <= br_target;
 
@@ -80,7 +80,7 @@ always @(posedge clk) begin
             fetch_pending <= fetch_fire;
 
         if (fetch_fire)begin
-            fetch_pc <= inst_sram_addr;
+            fetch_pc <= fetch_vaddr;
             fetch_adef <= pre_if_adef;
         end
 

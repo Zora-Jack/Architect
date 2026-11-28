@@ -27,6 +27,10 @@ module csr(
     output wire [31:0] ertn_entry,
     output wire        has_int,
     output wire [1:0]  current_plv,
+    output wire        crmd_da,
+    output wire        crmd_pg,
+    output wire [31:0] dmw0,
+    output wire [31:0] dmw1,
     output wire [3:0]  tlb_index,
     output wire        tlb_entry_e,
     output wire [5:0]  tlb_ps,
@@ -155,6 +159,10 @@ end
 
 assign has_int = csr_crmd_ie && (|(csr_ecfg_lie & csr_estat_is));
 assign current_plv = csr_crmd_plv;
+assign crmd_da = csr_crmd_da;
+assign crmd_pg = csr_crmd_pg;
+assign dmw0 = csr_dmw0;
+assign dmw1 = csr_dmw1;
 assign tlb_index   = csr_tlbidx_index;
 assign tlb_entry_e = (csr_estat_ecode == 6'h3f) | ~csr_tlbidx_ne;
 assign tlb_ps      = csr_tlbidx_ps;
