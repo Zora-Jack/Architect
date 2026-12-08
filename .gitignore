@@ -1,0 +1,22 @@
+.vscode/
+.Xil/
+/run_vivado/project/
+/run_vivado/dfx_runtime.txt
+xsim.dir/
+*.jou
+*.log
+*.pb
+*.str
+*.wdb
+*.vcd
+*.bit
+
+# Keep IP configurations and ignore Vivado-generated output products.
+/rtl/xilinx_ip/*
+!/rtl/xilinx_ip/*.xci
+!/rtl/xilinx_ip/cache_tagv_ram/
+!/rtl/xilinx_ip/cache_data_bank_ram/
+/rtl/xilinx_ip/cache_tagv_ram/*
+!/rtl/xilinx_ip/cache_tagv_ram/cache_tagv_ram.xci
+/rtl/xilinx_ip/cache_data_bank_ram/*
+!/rtl/xilinx_ip/cache_data_bank_ram/cache_data_bank_ram.xci
