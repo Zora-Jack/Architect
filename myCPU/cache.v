@@ -1,0 +1,260 @@
+module cache (
+    input  wire         clk,
+    input  wire         resetn,
+    input  wire         valid,
+    input  wire         op,
+    input  wire [7:0]   index,
+    input  wire [19:0]  tag,
+    input  wire [3:0]   offset,
+    input  wire [3:0]   wstrb,
+    input  wire [31:0]  wdata,
+    output wire         addr_ok,
+    output wire         data_ok,
+    output wire [31:0]  rdata,
+    output wire         rd_req,
+    output wire [2:0]   rd_type,
+    output wire [31:0]  rd_addr,
+    input  wire         rd_rdy,
+    input  wire         ret_valid,
+    input  wire         ret_last,
+    input  wire [31:0]  ret_data,
+    output wire         wr_req,
+    output wire [2:0]   wr_type,
+    output wire [31:0]  wr_addr,
+    output wire [3:0]   wr_wstrb,
+    output wire [127:0] wr_data,
+    input  wire         wr_rdy
+);
+    localparam [2:0] INIT    = 3'd0,
+                     IDLE    = 3'd1,
+                     LOOKUP  = 3'd2,
+                     MISS    = 3'd3,
+                     REPLACE = 3'd4,
+                     REFILL  = 3'd5;
+    localparam [2:0] LINE_TYPE = 3'b100;
+
+    reg [2:0] state;
+    reg [7:0] init_index;
+
+    reg        req_op;
+    reg [7:0]  req_index;
+    reg [19:0] req_tag;
+    reg [1:0]  req_bank;
+    reg [3:0]  req_wstrb;
+    reg [31:0] req_wdata;
+
+    // One-entry Write Buffer. The old entry writes while a new hit can replace it.
+    reg        wb_valid;
+    reg        wb_way;
+    reg [7:0]  wb_index;
+    reg [1:0]  wb_bank;
+    reg [3:0]  wb_wstrb;
+    reg [31:0] wb_wdata;
+
+    reg [255:0] dirty0, dirty1, lru;
+    reg         miss_way;
+    reg [19:0]  victim_tag;
+    reg         writeback_pending;
+    reg [1:0]   refill_bank;
+
+    wire [20:0] tagv [0:1];
+    wire [127:0] way_data [0:1];
+    wire hit0 = tagv[0][0] && tagv[0][20:1] == req_tag;
+    wire hit1 = tagv[1][0] && tagv[1][20:1] == req_tag;
+    wire hit = hit0 || hit1;
+    wire hit_way = hit1;
+    wire [31:0] way0_word = way_data[0][32 * req_bank +: 32];
+    wire [31:0] way1_word = way_data[1][32 * req_bank +: 32];
+
+    wire replace_way = !tagv[0][0] ? 1'b0 :
+                       !tagv[1][0] ? 1'b1 : lru[req_index];
+    wire victim_in_write_buffer = wb_valid && wb_index == req_index &&
+                                  wb_way == replace_way;
+    wire victim_dirty = tagv[replace_way][0] &&
+                        (victim_in_write_buffer ||
+                         (replace_way ? dirty1[req_index] : dirty0[req_index]));
+
+    // Assume a pending LOOKUP store hits when deciding whether to read RAM.
+    // Only formal acceptance depends on the old Tag comparison.
+    wire write_conflict = !op &&
+        ((state == LOOKUP && req_op && req_bank == offset[3:2]) ||
+         (wb_valid && wb_bank == offset[3:2]));
+    wire lookup_slot = resetn && (state == IDLE || state == LOOKUP) && !write_conflict;
+    wire lookup_ram_read = valid && lookup_slot;
+    assign addr_ok = lookup_slot && (state == IDLE || hit);
+    wire accept = valid && addr_ok;
+    wire store_hit = resetn && state == LOOKUP && req_op && hit;
+
+    wire init_write = resetn && state == INIT;
+    wire victim_read = resetn && state == MISS && wr_rdy;
+    wire refill_beat = resetn && state == REFILL && ret_valid;
+    wire refill_done = refill_beat && ret_last;
+    wire refill_read_response = refill_beat && !req_op && refill_bank == req_bank;
+
+    assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) ||
+                               refill_read_response);
+    assign rdata = refill_read_response ? ret_data : (hit_way ? way1_word : way0_word);
+
+    // When the write sink is ready, a dirty writeback and the new read may
+    // transfer in the same REPLACE cycle. Each writeback transfers only once.
+    assign wr_req = resetn && state == REPLACE && writeback_pending && wr_rdy;
+    assign wr_type = LINE_TYPE;
+    assign wr_addr = {victim_tag, req_index, 4'b0};
+    assign wr_wstrb = 4'b1111;
+    assign wr_data = way_data[miss_way];
+
+    assign rd_req = resetn && state == REPLACE && (!writeback_pending || wr_rdy);
+    assign rd_type = LINE_TYPE;
+    assign rd_addr = {req_tag, req_index, 4'b0};
+
+    wire [31:0] refill_word;
+    genvar byte_id;
+    generate
+        for (byte_id = 0; byte_id < 4; byte_id = byte_id + 1) begin : gen_refill_byte
+            wire from_store = req_op && refill_bank == req_bank && req_wstrb[byte_id];
+            assign refill_word[8 * byte_id +: 8] = from_store ?
+                req_wdata[8 * byte_id +: 8] : ret_data[8 * byte_id +: 8];
+        end
+    endgenerate
+
+    genvar way, bank;
+    generate
+        for (way = 0; way < 2; way = way + 1) begin : gen_way
+            localparam WAY = (way == 1);
+            wire tag_write = init_write || (refill_done && miss_way == WAY);
+            wire [7:0] tag_addr = init_write ? init_index :
+                                  (tag_write ? req_index : index);
+            wire [20:0] tag_input = init_write ? 21'b0 : {req_tag, 1'b1};
+            cache_tagv_ram u_tagv (
+                .clka(clk), .ena(tag_write || lookup_ram_read), .wea(tag_write),
+                .addra(tag_addr), .dina(tag_input), .douta(tagv[way])
+            );
+
+            for (bank = 0; bank < 4; bank = bank + 1) begin : gen_bank
+                localparam [1:0] BANK = bank;
+                wire bank_lookup = lookup_ram_read && !op && offset[3:2] == BANK;
+                wire bank_replace = victim_read && miss_way == WAY;
+                wire bank_refill = refill_beat && miss_way == WAY && refill_bank == BANK;
+                wire bank_store = resetn && wb_valid && wb_way == WAY && wb_bank == BANK;
+                wire [7:0] bank_addr = bank_store ? wb_index :
+                                       ((bank_refill || bank_replace) ? req_index : index);
+                wire [3:0] bank_we = bank_store ? wb_wstrb :
+                                     (bank_refill ? 4'b1111 : 4'b0000);
+                wire [31:0] bank_input = bank_store ? wb_wdata : refill_word;
+                cache_data_bank_ram u_bank (
+                    .clka(clk), .ena(bank_lookup || bank_replace || bank_refill || bank_store),
+                    .wea(bank_we), .addra(bank_addr), .dina(bank_input),
+                    .douta(way_data[way][32 * bank +: 32])
+                );
+            end
+        end
+    endgenerate
+
+    always @(posedge clk) begin
+        if (accept) begin
+            req_op    <= op;
+            req_index <= index;
+            req_tag   <= tag;
+            req_bank  <= offset[3:2];
+            req_wstrb <= wstrb;
+            req_wdata <= wdata;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!resetn)
+            wb_valid <= 1'b0;
+        else
+            wb_valid <= store_hit;
+
+        if (store_hit) begin
+            wb_way   <= hit_way;
+            wb_index <= req_index;
+            wb_bank  <= req_bank;
+            wb_wstrb <= req_wstrb;
+            wb_wdata <= req_wdata;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            dirty0 <= 256'b0;
+            dirty1 <= 256'b0;
+            lru    <= 256'b0;
+        end else begin
+            if (wb_valid) begin
+                if (wb_way)
+                    dirty1[wb_index] <= 1'b1;
+                else
+                    dirty0[wb_index] <= 1'b1;
+            end
+            if (state == LOOKUP && hit)
+                lru[req_index] <= !hit_way;
+            if (refill_done) begin
+                if (miss_way)
+                    dirty1[req_index] <= req_op;
+                else
+                    dirty0[req_index] <= req_op;
+                lru[req_index] <= !miss_way;
+            end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            state             <= INIT;
+            init_index        <= 8'b0;
+            writeback_pending <= 1'b0;
+            refill_bank       <= 2'b0;
+        end else begin
+            case (state)
+                INIT: begin
+                    init_index <= init_index + 8'd1;
+                    if (init_index == 8'hff)
+                        state <= IDLE;
+                end
+
+                IDLE: begin
+                    if (accept)
+                        state <= LOOKUP;
+                end
+
+                LOOKUP: begin
+                    if (hit) begin
+                        state <= accept ? LOOKUP : IDLE;
+                    end else begin
+                        // Save victim metadata before a speculative tag read
+                        // can replace the RAM outputs at this same edge.
+                        miss_way          <= replace_way;
+                        victim_tag        <= tagv[replace_way][20:1];
+                        writeback_pending <= victim_dirty;
+                        state             <= MISS;
+                    end
+                end
+
+                MISS: begin
+                    if (victim_read)
+                        state <= REPLACE;
+                end
+
+                REPLACE: begin
+                    if (wr_req)
+                        writeback_pending <= 1'b0;
+                    if (rd_req && rd_rdy) begin
+                        refill_bank <= 2'b0;
+                        state       <= REFILL;
+                    end
+                end
+
+                REFILL: begin
+                    if (refill_beat)
+                        refill_bank <= refill_bank + 2'd1;
+                    if (refill_done)
+                        state <= IDLE;
+                end
+
+                default: state <= INIT;
+            endcase
+        end
+    end
+endmodule
