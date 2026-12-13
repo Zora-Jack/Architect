@@ -98,13 +98,19 @@ assign wid = 4'd1;
 assign wvalid = w_pending;
 assign wlast = !type_q[2] || beat == 2'd3;
 assign wdata = payload[31:0];
-assign wstrb = mask_q;
+// Keep byte enables inactive through reset and outside valid W beats.
+assign wstrb = w_pending ? mask_q : 4'b0000;
 assign bready = state == B;
 assign wr_done = bready && bvalid;
 
 always @(posedge aclk) begin
     if (!aresetn) begin
         state <= IDLE;
+        mask_q <= 4'b0;
+        beat <= 2'b0;
+        addr_q <= 32'b0;
+        type_q <= 3'b010;
+        data_owner <= 1'b0;
         aw_pending <= 0;
         w_pending <= 0;
     end else begin
