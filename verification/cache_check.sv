@@ -113,11 +113,7 @@ always @(posedge clk) if(resetn) begin
         16: begin
             $display("I bursts=%0d I hits=%0d D bursts=%0d dirty writes=%0d writes=%0d checks=%0d",ib,ih,db,dw,writes,checks);
             if(ib<4 || ih<6 || checks!=7 || mem[1024]!==32'h55555578) $fatal(1,"coverage");
-`ifdef DCACHE
             if(db!=4 || dw!=1 || writes!=2) $fatal(1,"D cache");
-`else
-            if(db!=0 || dw!=0 || writes!=3) $fatal(1,"bypass");
-`endif
             $display("DIRECTED PASS"); $finish;
         end
     endcase

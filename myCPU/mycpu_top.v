@@ -127,18 +127,19 @@ cache u_icache (
     .wr_req(), .wr_type(), .wr_addr(), .wr_wstrb(), .wr_data(), .wr_rdy(1'b1)
 );
 
-// Exp21 keeps all data accesses single-beat and waits for the AXI response.
-assign d_req = data_sram_req && !data_sram_wr;
-assign wr_req = data_sram_req && data_sram_wr;
-assign d_addr = data_sram_addr;
-assign wr_addr = data_sram_addr;
-assign d_type = {1'b0, data_sram_size};
-assign wr_type = d_type;
-assign wr_mask = data_sram_wstrb;
-assign wr_data = {96'b0, data_sram_wdata};
-assign data_sram_addr_ok = data_sram_wr ? wr_rdy : d_rdy;
-assign data_sram_data_ok = d_valid || wr_done;
-assign data_sram_rdata = rdata;
+cache u_dcache (
+    .clk(aclk), .resetn(aresetn),
+    .valid(data_sram_req), .op(data_sram_wr),
+    .uncached(data_uncached), .size(data_sram_size),
+    .index(data_sram_addr[11:4]), .tag(data_sram_addr[31:12]),
+    .offset(data_sram_addr[3:0]),
+    .wstrb(data_sram_wstrb), .wdata(data_sram_wdata),
+    .addr_ok(data_sram_addr_ok), .data_ok(data_sram_data_ok), .rdata(data_sram_rdata),
+    .rd_req(d_req), .rd_type(d_type), .rd_addr(d_addr), .rd_rdy(d_rdy),
+    .ret_valid(d_valid), .ret_last(rlast), .ret_data(rdata),
+    .wr_req(wr_req), .wr_type(wr_type), .wr_addr(wr_addr),
+    .wr_wstrb(wr_mask), .wr_data(wr_data), .wr_rdy(wr_rdy)
+);
 
 sram_axi_bridge u_bridge(
     .aclk(aclk), .aresetn(aresetn),
