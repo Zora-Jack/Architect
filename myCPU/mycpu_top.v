@@ -1,4 +1,3 @@
-// Class-SRAM wrapper used to verify the core before adding the AXI bridge.
 module mycpu_top(
     input  wire        aclk,
     input  wire        aresetn,
@@ -79,7 +78,9 @@ wire [31:0] data_sram_rdata;
 
 
 
+wire inst_uncached, data_uncached;
 mycpu_core u_mycpu_core (
+    .inst_uncached(inst_uncached), .data_uncached(data_uncached),
     .clk(aclk),
     .resetn(aresetn),
     .inst_sram_req(inst_sram_req),
@@ -106,29 +107,45 @@ mycpu_core u_mycpu_core (
     .debug_wb_rf_wdata(debug_wb_rf_wdata)
 );
 
+wire i_req, d_req, wr_req, i_rdy, d_rdy, wr_rdy;
+wire i_valid, d_valid, wr_done;
+wire [2:0] i_type, d_type, wr_type;
+wire [31:0] i_addr, d_addr, wr_addr;
+wire [127:0] wr_data;
+wire [3:0] wr_mask;
+
+cache u_icache (
+    .clk(aclk), .resetn(aresetn),
+    .valid(inst_sram_req), .op(inst_sram_wr),
+    .uncached(inst_uncached), .size(inst_sram_size),
+    .index(inst_sram_addr[11:4]), .tag(inst_sram_addr[31:12]),
+    .offset(inst_sram_addr[3:0]),
+    .wstrb(inst_sram_wstrb), .wdata(inst_sram_wdata),
+    .addr_ok(inst_sram_addr_ok), .data_ok(inst_sram_data_ok), .rdata(inst_sram_rdata),
+    .rd_req(i_req), .rd_type(i_type), .rd_addr(i_addr), .rd_rdy(i_rdy),
+    .ret_valid(i_valid), .ret_last(rlast), .ret_data(rdata),
+    .wr_req(), .wr_type(), .wr_addr(), .wr_wstrb(), .wr_data(), .wr_rdy(1'b1)
+);
+
+// Exp21 keeps all data accesses single-beat and waits for the AXI response.
+assign d_req = data_sram_req && !data_sram_wr;
+assign wr_req = data_sram_req && data_sram_wr;
+assign d_addr = data_sram_addr;
+assign wr_addr = data_sram_addr;
+assign d_type = {1'b0, data_sram_size};
+assign wr_type = d_type;
+assign wr_mask = data_sram_wstrb;
+assign wr_data = {96'b0, data_sram_wdata};
+assign data_sram_addr_ok = data_sram_wr ? wr_rdy : d_rdy;
+assign data_sram_data_ok = d_valid || wr_done;
+assign data_sram_rdata = rdata;
+
 sram_axi_bridge u_bridge(
-    .aclk(aclk),
-    .aresetn(aresetn),
-
-    .inst_sram_req(inst_sram_req),
-    .inst_sram_wr(inst_sram_wr),
-    .inst_sram_size(inst_sram_size),
-    .inst_sram_wstrb(inst_sram_wstrb),
-    .inst_sram_addr(inst_sram_addr),
-    .inst_sram_wdata(inst_sram_wdata),
-    .inst_sram_addr_ok(inst_sram_addr_ok),
-    .inst_sram_data_ok(inst_sram_data_ok),
-    .inst_sram_rdata(inst_sram_rdata),
-    .data_sram_req(data_sram_req),
-    .data_sram_wr(data_sram_wr),
-    .data_sram_size(data_sram_size),
-    .data_sram_wstrb(data_sram_wstrb),
-    .data_sram_addr(data_sram_addr),
-    .data_sram_wdata(data_sram_wdata),
-    .data_sram_addr_ok(data_sram_addr_ok),
-    .data_sram_data_ok(data_sram_data_ok),
-    .data_sram_rdata(data_sram_rdata),
-
+    .aclk(aclk), .aresetn(aresetn),
+    .i_req(i_req), .i_type(i_type), .i_addr(i_addr), .i_rdy(i_rdy), .i_valid(i_valid),
+    .d_req(d_req), .d_type(d_type), .d_addr(d_addr), .d_rdy(d_rdy), .d_valid(d_valid),
+    .wr_req(wr_req), .wr_type(wr_type), .wr_addr(wr_addr), .wr_rdy(wr_rdy),
+    .wr_mask(wr_mask), .wr_data(wr_data), .wr_done(wr_done),
     .arid(arid),
     .araddr(araddr),
     .arlen(arlen),
