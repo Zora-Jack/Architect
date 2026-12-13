@@ -1,0 +1,40 @@
+# Local VS Code workspace settings
+.vscode/
+
+# Vivado project state and generated build directories
+.Xil/
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.srcs/
+
+# The verification project is recreated by create_project.tcl
+/soc_verify/soc_axi/run_vivado/project/
+/soc_verify/soc_axi/run_vivado/dfx_runtime.txt
+
+# Vivado and XSim transient files
+*.jou
+*.log
+*.pb
+*.str
+*.vcd
+*.wdb
+*.wcfg
+xsim.dir/
+
+# Keep the XCI configuration; regenerate all neighboring IP output products
+/soc_verify/soc_axi/rtl/xilinx_ip/*/*
+!/soc_verify/soc_axi/rtl/xilinx_ip/*/*.xci
+
+/myCPU/*_ip/*
+!/myCPU/*_ip/*.xci
+*.bit
+*.dcp
+*.rpt
+*.backup.*
+*.backup
+*.tmp
+/soc_verify/soc_axi/run_vivado/.cache/
