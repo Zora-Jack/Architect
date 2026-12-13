@@ -2,6 +2,8 @@
 module mycpu_core(
     input  wire        clk,
     input  wire        resetn,
+    output wire        inst_uncached,
+    output wire        data_uncached,
     // inst sram interface
     output wire        inst_sram_req,
     output wire        inst_sram_wr,
@@ -209,6 +211,7 @@ wire [31:0] if_to_id_pc;
 wire [31:0] if_to_id_inst;
 wire [31:0] fetch_vaddr;
 wire [31:0] data_vaddr;
+wire [1:0]  crmd_datf, crmd_datm, s0_mat, s1_mat;
 wire        crmd_da;
 wire        crmd_pg;
 wire [1:0]  current_plv;
@@ -270,6 +273,16 @@ wire data_page_priv    = data_uses_tlb && tlbsrch_found && s1_v &&
 wire data_page_clean   = data_uses_tlb && tlbsrch_found && s1_v &&
                          (current_plv <= s1_plv) && !s1_d;
 
+
+// Select attributes from the same translation that supplied the physical tag.
+wire [1:0] fetch_mat = direct_addr_mode ? crmd_datf :
+                       fetch_dmw0_hit ? dmw0[5:4] :
+                       fetch_dmw1_hit ? dmw1[5:4] : s0_mat;
+wire [1:0] data_mat  = direct_addr_mode ? crmd_datm :
+                       data_dmw0_hit ? dmw0[5:4] :
+                       data_dmw1_hit ? dmw1[5:4] : s1_mat;
+assign inst_uncached = fetch_mat != 2'b01;
+assign data_uncached = data_mat != 2'b01;
 
 assign inst_sram_addr = direct_addr_mode ? fetch_vaddr :
                         fetch_dmw_hit ? fetch_dmw_paddr: fetch_tlb_paddr;
@@ -651,6 +664,7 @@ csr u_csr(
     .hw_int(8'b0),
     .has_int(has_int),
     .current_plv(current_plv),
+    .crmd_datf(crmd_datf), .crmd_datm(crmd_datm),
     .crmd_da(crmd_da),
     .crmd_pg(crmd_pg),
     .dmw0(dmw0),
@@ -680,6 +694,7 @@ assign tlb_write_index = tlb_fill_we ? tlb_fill_index : tlb_index;
 tlb u_tlb (
     .clk(clk),
     .s0_vppn(fetch_vaddr[31:13]), .s0_va_bit12(fetch_vaddr[12]), .s0_asid(tlb_asid),
+    .s0_mat(s0_mat), .s1_mat(s1_mat),
     .s0_found(s0_found), .s0_ppn(s0_ppn), .s0_ps(s0_ps),
     .s0_v(s0_v), .s0_plv(s0_plv),
     .s1_vppn(s1_vppn), .s1_va_bit12(s1_va_bit12), .s1_asid(s1_asid),

@@ -27,6 +27,8 @@ module csr(
     output wire [31:0] ertn_entry,
     output wire        has_int,
     output wire [1:0]  current_plv,
+    output wire [1:0]  crmd_datf,
+    output wire [1:0]  crmd_datm,
     output wire        crmd_da,
     output wire        crmd_pg,
     output wire [31:0] dmw0,
@@ -70,7 +72,7 @@ reg [1:0]   csr_crmd_plv;
 reg         csr_crmd_ie;
 reg         csr_crmd_da;
 reg         csr_crmd_pg;
-reg [1:0]   csr_crmd_datm;
+reg [1:0]   csr_crmd_datf, csr_crmd_datm;
 wire [31:0] csr_crmd_rvalue;
 reg [1:0]   csr_prmd_pplv;
 reg         csr_prmd_pie;
@@ -169,6 +171,8 @@ end
 
 assign has_int = csr_crmd_ie && (|(csr_ecfg_lie & csr_estat_is));
 assign current_plv = csr_crmd_plv;
+assign crmd_datf = csr_crmd_datf;
+assign crmd_datm = csr_crmd_datm;
 assign crmd_da = csr_crmd_da;
 assign crmd_pg = csr_crmd_pg;
 assign dmw0 = csr_dmw0;
@@ -187,6 +191,7 @@ always @(posedge clk) begin
         csr_crmd_ie  <= 1'b0;
         csr_crmd_da  <= 1'b1;
         csr_crmd_pg  <= 1'b0;
+        csr_crmd_datf <= 2'b00;
         csr_crmd_datm <= 2'b00;
     end
     else if (wb_ex)begin
@@ -210,6 +215,8 @@ always @(posedge clk) begin
         csr_crmd_ie  <= (csr_wmask[2] & csr_wvalue[2])|(~csr_wmask[2] & csr_crmd_ie);
         csr_crmd_da <= (csr_wmask[3] & csr_wvalue[3])|(~csr_wmask[3] & csr_crmd_da);
         csr_crmd_pg <= (csr_wmask[4] & csr_wvalue[4])|(~csr_wmask[4] & csr_crmd_pg);
+        csr_crmd_datf <= (csr_wmask[6:5] & csr_wvalue[6:5]) |
+                         (~csr_wmask[6:5] & csr_crmd_datf);
         csr_crmd_datm <= (csr_wmask[8:7] & csr_wvalue[8:7]) |
                          (~csr_wmask[8:7] & csr_crmd_datm);
 
@@ -373,7 +380,7 @@ always @(posedge clk) begin
 end
 
 assign csr_prmd_rvalue = {29'b0,csr_prmd_pie,csr_prmd_pplv};
-assign csr_crmd_rvalue = {23'b0, csr_crmd_datm, 2'b00, csr_crmd_pg,
+assign csr_crmd_rvalue = {23'b0, csr_crmd_datm, csr_crmd_datf, csr_crmd_pg,
                           csr_crmd_da, csr_crmd_ie, csr_crmd_plv};
 assign csr_eentry_rvalue = {csr_eentry_va,6'b0};
 
