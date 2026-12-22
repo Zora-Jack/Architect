@@ -2,9 +2,18 @@
 
 以实验 21 的 ICache 和 AXI 桥为基线，数据端改接独立的 DCache。两份 Cache 共用一个 AXI 桥，按写、数据读、指令读的顺序仲裁。
 
-## 复现
+新版功能程序在 [start.S](func/start.S) 中启用分页。DMW0 将普通内存映射为可缓存区域，DMW1 让外设访问绕过 Cache。功能工程和性能工程共用同一份 CPU，分别使用课程包 exp22_new.zip 和 perf.zip 的程序、RAM 封装及参考轨迹。
 
-在 Vivado 2025.1 命令行中使用干净的检出目录。课程程序、参考 trace 和五个 IP 的 XCI 均已包含。两个实验分别克隆到不同目录，避免复用同名 Vivado 工程。
+| 验收项目 | 复现入口 | 72 号箱实测（CPU 50 MHz） |
+| --- | --- | --- |
+| [功能测试](#功能测试) | 直接使用本分支 | 72/72，调节访存延迟后仍显示 `48000048` |
+| [性能测试](#性能测试) | 导出独立性能工程 | 2.09 CoreMark/MHz，0.73 DMIPS/MHz |
+
+相对上一版 `9ad982f`，本次更新了测试程序、参考轨迹和工程配置，`myCPU/` 保持不变。查看 DCache 接入和启动修复请见[代码检查](#代码检查)。
+
+## 功能测试
+
+在 Vivado 2025.1 命令行中使用干净的检出目录。课程程序、参考 trace 和五个 IP 的 XCI 均已包含。只需克隆一次。功能测试使用当前目录，性能测试从同一提交导出到新目录。
 
 ```sh
 git clone -b exp22 --single-branch https://github.com/Zora-Jack/Architect.git exp22
@@ -46,7 +55,47 @@ git diff 59b7855 HEAD -- myCPU
 
 | 项目 | 结果 |
 | --- | --- |
-| 课程功能仿真 | 默认配置 72/72，n72 在 10,824,005 ns 通过。另测短、长随机延迟，均通过 72 项。 |
+| 课程功能仿真 | 无延迟、短延迟、长延迟均为 72/72。仿真结束时间依次为 5,226,255、9,239,745、14,740,475 ns。 |
 | Cache 定向仿真 | 5 次指令整行读、16 次指令命中、4 次数据整行读、1 次脏行写回、2 次总线写，7 项数据检查通过。 |
 | 已上板版本的 50 MHz 实现 | WNS +0.668 ns，WHS +0.049 ns。重新实现的时序可能有差异。 |
-| FPGA | XC7A200T 上板通过。数码管目标值为 `48000048`，高、低字节均为十进制 72。 |
+| FPGA | XC7A200T 上板通过。调节访存延迟并复位后，数码管稳定显示 `48000048`，高、低字节均为十进制 72。 |
+
+新版功能网表的首字为 `02BFFC0C`，第三字为 `04060020`，首次计分为 `01000001`。复位时高四位拨下、低四位拨上为无延迟，全上为短延迟，全下为长延迟。释放复位后可全部拨下缩短软件等待。
+
+## 性能测试
+
+在仓库根目录使用 Python 3.9 或更高版本运行以下命令。[导出脚本](verification/export_perf.py) 从本地 HEAD 取文件，忽略未提交的修改，目标目录必须尚不存在。脚本保留功能工程，单独导出性能固件、启用 RUN_PERF_TEST 的 RAM 封装和两份参考轨迹。
+
+```sh
+python verification/export_perf.py ../exp22-perf
+cd ../exp22-perf/soc_verify/soc_axi/run_vivado
+vivado -mode batch -source verify.tcl
+```
+
+默认运行 CoreMark。在性能工程中打开生成的 XPR，确认当前仿真已关闭。在 Vivado Tcl Console 中切换为 Dhrystone 每 MHz 显示，查看日志中对应的 `short simulation PASS` 和最终 `----PASS!!!`。
+
+```tcl
+set_property xsim.simulate.xsim.more_options {-testplusarg "PERF_BENCH=1" -testplusarg "PERF_DISPLAY=1"} [get_filesets sim_1]
+set_property xsim.simulate.runtime all [get_filesets sim_1]
+launch_simulation -simset sim_1
+```
+
+仿真结束后执行 `close_sim`，再执行 `reset_property xsim.simulate.xsim.more_options [get_filesets sim_1]` 恢复默认参数。PERF_BENCH 取 0 或 1 分别选择 CoreMark 或 Dhrystone，PERF_DISPLAY 取 0 或 1 分别显示绝对成绩或每 MHz 成绩。
+
+| 测试 | 100 MHz 短仿真 | 50 MHz FPGA 实测 |
+| --- | --- | --- |
+| CoreMark | 203.96 iterations/s，2.04 CoreMark/MHz | 104.47 iterations/s，2.09 CoreMark/MHz |
+| Dhrystone 2.1 | 104761.41 Dhrystones/s，0.60 DMIPS/MHz | 63694.23 Dhrystones/s，0.73 DMIPS/MHz |
+
+两种显示模式均通过短仿真。CoreMark 对齐 446,998 次写回并通过 CRC 校验，Dhrystone 对齐 6,831 次写回并通过校验和检查。性能版布线后 WNS +0.399 ns，WHS +0.023 ns。实板使用长测试，迭代次数与仿真不同。
+
+### 72 号箱操作
+
+在性能工程生成并下载 `soc_lite_top.bit`。八位数码管按十进制读，末两位为小数。以下方向以本实验箱实测为准，拨下对应原始输入高电平。保持 6～1 位全下，改变第 0 位后复位，完成测试后只切换第 7 位即可查看另一项成绩。
+
+| 第 0 位 | 第 7 位下，绝对成绩 | 第 7 位上，每 MHz 成绩 |
+| --- | --- | --- |
+| 下，CoreMark | `00010447` | `00000209` |
+| 上，Dhrystone | `06369423` | `00000073` |
+
+固件按 [perf_main.c](func/perf/perf_main.c) 读取低有效开关。Dhrystone 的换算公式为 `DMIPS/MHz = Dhrystones/s ÷ 1757 ÷ CPU 主频（MHz）`，本次实测换算后四舍五入为 0.73。
