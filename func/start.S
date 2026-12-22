@@ -7,7 +7,7 @@
 #define TEST_NUM (TEST1*20 + TEST2*16 + TEST3*10 + TEST4*1 + TEST5*11 + TEST6*12 + TEST7*2 + TEST8*7 + TEST9*2)
 
 
-#if TEST8
+#if (EXP == 0 || EXP >= 21)
 #define CSR_INIT
 #endif
 
@@ -24,8 +24,15 @@ start:
     li.w     t0, 0xffffffff
     addi.w t0, zero, -1
 #ifdef CSR_INIT
-    ori    $r1,$r0,0x28
-    csrwr  $r1,0x0
+    csrwr  zero, csr_dmw0
+    csrwr  zero, csr_dmw1
+
+    li.w   $r1, 0x00000019   /* DMW0: VSEG=0, PSEG=0, MAT=01(Cached), PLV0/3 */
+    csrwr  $r1, csr_dmw0
+    li.w   $r1, 0xaa000009   /* DMW1: VSEG=5, PSEG=5, MAT=00(Uncached), PLV0/3 */
+    csrwr  $r1, csr_dmw1
+    ori    $r1, $r0, 0x30    /* CRMD: DA=0, PG=1, DATF=01(Cached), DATM=00 */
+    csrwr  $r1, csr_crmd
 #endif
     b    locate
     NOP4

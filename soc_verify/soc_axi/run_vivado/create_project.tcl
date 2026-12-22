@@ -12,6 +12,7 @@ add_files -quiet [glob -nocomplain ../rtl/xilinx_ip/*/*.xci]
 
 # Add simulation files
 add_files -fileset sim_1 ../testbench
+set_property include_dirs [list [file normalize ../testbench/perf]] [get_filesets sim_1]
 
 # Add myCPU
 add_files -scan_for_includes [glob ../../../myCPU/*.v]

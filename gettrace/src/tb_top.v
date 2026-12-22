@@ -55,7 +55,12 @@ wire [7 :0] switch;
 wire [3 :0] btn_key_col;
 wire [3 :0] btn_key_row;
 wire [1 :0] btn_step;
-assign switch      = 8'hff;
+reg  [7 :0] sim_switch;
+initial begin
+    if (!$value$plusargs("SWITCH=%h", sim_switch))
+        sim_switch = 8'hff;
+end
+assign switch      = sim_switch;
 assign btn_key_row = 4'd0;
 assign btn_step    = 2'd3;
 
@@ -109,8 +114,11 @@ assign debug_wb_rf_wdata_v[7 : 0] = debug_wb_rf_wdata[7 : 0] & {8{debug_wb_rf_we
 
 // open the trace file;
 integer trace_ref;
+reg [8*256-1:0] trace_file;
 initial begin
-    trace_ref = $fopen(`TRACE_REF_FILE, "w");
+    if (!$value$plusargs("TRACE=%s", trace_file))
+        trace_file = `TRACE_REF_FILE;
+    trace_ref = $fopen(trace_file, "w");
 end
 
 reg        debug_end;

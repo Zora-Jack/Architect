@@ -32,6 +32,11 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ------------------------------------------------------------------------------*/
 `timescale 1ns / 1ps
 
+// Performance benchmark & 7-seg display mode when test.meta is "perf"
+// (override via xsim -testplusarg PERF_BENCH=<id> -testplusarg PERF_DISPLAY=0|1):
+`define PERF_SIM_BENCH   0  // 0: CoreMark, 1: Dhrystone 2.1
+`define PERF_SIM_DISPLAY 0  // 0: absolute score (switch[7]=1), 1: /MHz (switch[7]=0)
+
 `define TRACE_REF_FILE "../../../../../../../../gettrace/golden_trace.txt"
 `define CONFREG_NUM_REG      soc_lite.u_confreg.num_data
 `define CONFREG_OPEN_TRACE   soc_lite.u_confreg.open_trace
@@ -54,7 +59,10 @@ wire [7 :0] switch;
 wire [3 :0] btn_key_col;
 wire [3 :0] btn_key_row;
 wire [1 :0] btn_step;
-assign switch      = 8'hff;
+wire        perf_cfg_ready;
+wire        perf_mode;
+wire [7 :0] perf_switch;
+assign switch      = perf_switch;
 assign btn_key_row = 4'd0;
 assign btn_step    = 2'd3;
 
@@ -99,10 +107,25 @@ assign debug_wb_rf_we    = soc_lite.debug_wb_rf_we;
 assign debug_wb_rf_wnum  = soc_lite.debug_wb_rf_wnum;
 assign debug_wb_rf_wdata = soc_lite.debug_wb_rf_wdata;
 
+// Performance benchmark monitor (idle in functional mode; see testbench/perf/)
+perf_monitor #(
+    .PERF_SIM_BENCH   (`PERF_SIM_BENCH  ),
+    .PERF_SIM_DISPLAY (`PERF_SIM_DISPLAY),
+    .END_PC           (`END_PC          )
+) u_perf_monitor (
+    .clk        (soc_clk       ),
+    .resetn     (resetn        ),
+    .cfg_ready  (perf_cfg_ready),
+    .perf_mode  (perf_mode     ),
+    .sim_switch (perf_switch   )
+);
+
 // open the trace file;
 integer trace_ref;
 initial begin
-    trace_ref = $fopen(`TRACE_REF_FILE, "r");
+    wait (perf_cfg_ready);
+    if (!perf_mode)
+        trace_ref = $fopen(`TRACE_REF_FILE, "r");
 end
 
 //get reference result in falling edge
@@ -116,7 +139,7 @@ reg [31:0] ref_wb_rf_wdata;
 always @(posedge soc_clk)
 begin 
     #1;
-    if(|debug_wb_rf_we && debug_wb_rf_wnum!=5'd0 && !debug_end && `CONFREG_OPEN_TRACE)
+    if(!perf_mode && |debug_wb_rf_we && debug_wb_rf_wnum!=5'd0 && !debug_end && `CONFREG_OPEN_TRACE)
     begin
         trace_cmp_flag=1'b0;
         while (!trace_cmp_flag && !($feof(trace_ref)))
@@ -149,7 +172,7 @@ begin
     begin
         debug_wb_err <= 1'b0;
     end
-    else if(|debug_wb_rf_we && debug_wb_rf_wnum!=5'd0 && !debug_end && `CONFREG_OPEN_TRACE)
+    else if(!perf_mode && |debug_wb_rf_we && debug_wb_rf_wnum!=5'd0 && !debug_end && `CONFREG_OPEN_TRACE)
     begin
         if (  (debug_wb_pc!==ref_wb_pc) || (debug_wb_rf_wnum!==ref_wb_rf_wnum)
             ||(debug_wb_rf_wdata_v!==ref_wb_rf_wdata_v) )
@@ -179,7 +202,7 @@ begin
     begin
         err_count <= 8'd0;
     end
-    else if (confreg_num_reg_r != confreg_num_reg && `CONFREG_NUM_MONITOR)
+    else if (!perf_mode && confreg_num_reg_r != confreg_num_reg && `CONFREG_NUM_MONITOR)
     begin
         if(confreg_num_reg[7:0]!=confreg_num_reg_r[7:0]+1'b1)
         begin
@@ -205,9 +228,10 @@ end
 
 //monitor test
 initial
-begin
+begin : monitor_test
     $timeformat(-9,0," ns",10);
     while(!resetn) #5;
+    if (perf_mode) disable monitor_test;
     $display("==============================================================");
     $display("Test begin!");
 
@@ -249,7 +273,7 @@ begin
     begin
         debug_end <= 1'b0;
     end
-    else if(test_end && !debug_end)
+    else if(!perf_mode && test_end && !debug_end)
     begin
         debug_end <= 1'b1;
         $display("==============================================================");

@@ -44,43 +44,17 @@ LEAF(test6_init)
   csrwr     zero, csr_tlbehi 
   csrwr     zero, csr_tlbelo0
   csrwr     zero, csr_tlbelo1 
-  csrwr     zero, csr_asid
-  csrwr     zero, csr_tlbrentry
-
-  li.w      t0, 0x0 
-  li.w      t1, 0x3 
-  csrxchg t0, t1, csr_crmd 
-  csrwr     zero, csr_dmw0 
-  csrwr     zero, csr_dmw1  
-
-  jirl zero, ra, 0x0
-END(test6_init)
-
-LEAF(test8_init)
-  csrwr     zero, csr_prmd 
-  csrwr     zero, csr_era 
-  csrwr     zero, csr_eentry 
-  csrwr     zero, csr_badv 
-  csrwr     zero, csr_save0 
-  csrwr     zero, csr_save1
-  csrwr     zero, csr_save2 
-  csrwr     zero, csr_save3 
-  csrwr     zero, csr_tcfg
-  csrwr     zero, csr_tlbidx
-  csrwr     zero, csr_tlbehi 
-  csrwr     zero, csr_tlbelo0
-  csrwr     zero, csr_tlbelo1 
   csrwr     zero, csr_asid 
   csrwr     zero, csr_tlbrentry
 
   li.w        t0, 0x8 
-  li.w        t1, 0x18 
+  li.w        t1, 0x1b 
   csrxchg   t0, t1, csr_crmd
   csrwr     zero, csr_dmw0 
   csrwr     zero, csr_dmw1  
 
   jirl zero, ra, 0x0
-END(test8_init)
+END(test6_init)
 
 LEAF(tlb_init)
     
