@@ -1,95 +1,75 @@
-# Architect：实验 7 基础五级流水线 CPU
+# LoongArch32 五级流水线 CPU
 
-本仓库保存《CPU 设计实战：LoongArch 版》的实验代码。当前 `main` 分支对应
-**实验 7：不考虑相关冲突处理的简单流水线 CPU**，本地开发目录为 `D:/architect/exp7`。
+从 20 条基本指令出发，逐步加入数据前递、异常与中断、AXI 总线、地址翻译和独立的指令与数据 Cache。项目按《CPU 设计实战：LoongArch 版》的实验 7～22 组织，最终版本在 Xilinx Artix-7 XC7A200T 上完成验证。
 
-官方任务：[实践任务 7](https://bookdown.org/loongson/_book3/chapter-simple-pipeline-cpu.html#subsec-exp7)。
+**[打开最终工程](https://github.com/Zora-Jack/Architect/tree/exp22) · [阅读 CPU 源码](https://github.com/Zora-Jack/Architect/tree/exp22/myCPU) · [复现功能测试](https://github.com/Zora-Jack/Architect/tree/exp22#功能测试) · [复现性能测试](https://github.com/Zora-Jack/Architect/tree/exp22#性能测试)**
 
-## 实验分支
+| FPGA 主频 | 功能测试 | CoreMark/MHz | DMIPS/MHz |
+| :---: | :---: | :---: | :---: |
+| **50 MHz** | **72 / 72** | **2.09** | **0.73** |
 
-| 分支 | 实验 | 主要内容 |
+## 从哪里开始
+
+- **运行完整 CPU**　直接检出 [exp22](https://github.com/Zora-Jack/Architect/tree/exp22)。该分支提供 RTL、课程测试程序、参考轨迹和 Vivado 脚本。
+- **学习流水线**　对照 [exp7](https://github.com/Zora-Jack/Architect/tree/exp7)、[exp8](https://github.com/Zora-Jack/Architect/tree/exp8) 和 [exp9](https://github.com/Zora-Jack/Architect/tree/exp9)，观察相邻指令的数据依赖如何从软件插入 NOP 过渡到硬件阻塞和前递。
+- **单独验证存储模块**　[exp17](https://github.com/Zora-Jack/Architect/tree/exp17) 和 [exp20](https://github.com/Zora-Jack/Architect/tree/exp20) 分别提供 TLB 和 Cache 的独立验证环境。两者随后接入 CPU。
+
+## 开发历程
+
+每个实验分支保留当时的源码和配套环境。`main` 仅用于导航。下表按设计演进顺序排列，部分分支拥有独立的 Git 提交历史。
+
+| 阶段 | 实验 | 这一阶段解决的问题 |
 | --- | --- | --- |
-| [main](https://github.com/Zora-Jack/Architect/tree/main) | exp7 | 基础五级流水线，使用插入 NOP 的测试程序 |
-| [exp8](https://github.com/Zora-Jack/Architect/tree/exp8) | exp8 | RAW 数据相关检测、前端阻塞和跳转冲刷 |
-| [exp9](https://github.com/Zora-Jack/Architect/tree/exp9) | exp9 | EX/MEM/WB 数据前递，保留 load-use 阻塞 |
-| [exp10](https://github.com/Zora-Jack/Architect/tree/exp10) | exp10 | 扩展算术逻辑与乘除法指令，目前处于开发起点 |
+| 基础流水线 | [07](https://github.com/Zora-Jack/Architect/tree/exp7) | 划分 IF、ID、EX、MEM、WB 五级，运行插入 NOP 的测试程序 |
+| | [08](https://github.com/Zora-Jack/Architect/tree/exp8) | 检测 RAW 相关，阻塞前端并冲刷错误路径 |
+| | [09](https://github.com/Zora-Jack/Architect/tree/exp9) | 从 EX、MEM、WB 前递数据，处理 Load-use 等待 |
+| 指令与异常 | [10](https://github.com/Zora-Jack/Architect/tree/exp10) | 扩展算术逻辑、乘法、除法和取余指令 |
+| | [11](https://github.com/Zora-Jack/Architect/tree/exp11) | 扩展转移、字节和半字访存指令 |
+| | [12](https://github.com/Zora-Jack/Architect/tree/exp12) | 实现 CSR 访问、系统调用异常与异常返回 |
+| | [13](https://github.com/Zora-Jack/Architect/tree/exp13) | 扩展异常处理，支持中断和计数器指令 |
+| 总线接口 | [14](https://github.com/Zora-Jack/Architect/tree/exp14) | 用类 SRAM 握手接口处理可变访存延迟 |
+| | [15](https://github.com/Zora-Jack/Architect/tree/exp15) | 接入 AXI 总线，处理独立的地址、数据和响应通道 |
+| | [16](https://github.com/Zora-Jack/Architect/tree/exp16) | 在 AXI 随机延迟下验证流水线和总线交互 |
+| 地址翻译 | [17](https://github.com/Zora-Jack/Architect/tree/exp17) | 独立实现 16 项双页 TLB，支持取指和访存并行查找 |
+| | [18](https://github.com/Zora-Jack/Architect/tree/exp18) | 将实验 17 的 TLB 接入实验 16 的 CPU，增加 TLB 指令和 CSR |
+| | [19](https://github.com/Zora-Jack/Architect/tree/exp19) | 完善地址翻译、权限检查和 TLB 异常处理 |
+| Cache | [20](https://github.com/Zora-Jack/Architect/tree/exp20) | 独立实现双路组相联 Cache，验证命中写、缺失回填和脏行替换 |
+| | [21](https://github.com/Zora-Jack/Architect/tree/exp21) | 将实验 20 的 Cache 接入实验 19 的取指通路，支持 AXI 突发读 |
+| | **[22](https://github.com/Zora-Jack/Architect/tree/exp22)** | 接入 DCache，完成脏行写回、非缓存访问和 FPGA 性能测试 |
 
-各分支的根目录直接保存对应实验文件，查看其他实验时切换到相应分支。
+## 最终版本的存储通路
 
-## 当前实现
+[CPU 顶层](https://github.com/Zora-Jack/Architect/blob/exp22/myCPU/mycpu_top.v)分别实例化 ICache 和 DCache。两者复用同一个 [Cache 模块](https://github.com/Zora-Jack/Architect/blob/exp22/myCPU/cache.v)，通过[共享 AXI 桥](https://github.com/Zora-Jack/Architect/blob/exp22/myCPU/sram_axi_bridge.v)访问外部存储和外设。
 
-CPU 使用 Verilog 实现，划分为 IF、ID、EX、MEM、WB 五级。
-`myCPU/mycpu_top.v` 负责译码、流水寄存器、访存控制和写回；
-`alu.v`、`regfile.v`、`tools.v` 分别提供运算、寄存器堆和译码器。
+- **取指**　ICache 命中时直接返回指令，缺失时按行读取。
+- **数据访问**　DCache 采用写回和写分配。写命中进入写缓冲，写缺失在回填时按字节合并，替换脏行时先写回旧数据。
+- **总线与外设**　AXI 桥按写、数据读、指令读的顺序仲裁。非缓存访问绕过 Cache 分配，写响应返回前阻止后续总线请求越过该写操作。
 
-- 使用 IF/ID、ID/EX、EX/MEM、MEM/WB 的有效位控制流水推进，并在复位时清零。
-- 使用同步指令 RAM，`pc_reg` 保存与译码指令对应的 PC。
-- 数据 RAM 请求在 EX 发出，同步读结果在 MEM 选择后送往 WB。
-- 寄存器写回和存储写使能受对应流水级的有效位控制。
-- 本阶段尚未实现硬件 RAW 阻塞和数据前递，使用实验 7 配套的 NOP 间隔测试程序。
+## 验证与性能
 
-支持 20 条基本指令：
+实验 22 的 RTL 在无延迟、短延迟和长延迟三种配置下均通过 72 项功能测试。FPGA 上调节访存延迟并复位后，数码管显示 `48000048`。布线后网表另做了启动和首次计分检查，详见[启动回归](https://github.com/Zora-Jack/Architect/tree/exp22#启动回归)。
 
-| 类别 | 指令 |
-| --- | --- |
-| 算术、比较和逻辑 | `add.w`、`sub.w`、`addi.w`、`slt`、`sltu`、`and`、`or`、`xor`、`nor`、`lu12i.w` |
-| 立即数移位 | `slli.w`、`srli.w`、`srai.w` |
-| 访存 | `ld.w`、`st.w` |
-| 转移 | `beq`、`bne`、`b`、`bl`、`jirl` |
+| 基准程序 | 50 MHz FPGA 长测试 | 每 MHz 成绩 |
+| --- | ---: | ---: |
+| CoreMark | 104.47 iterations/s | 2.09 CoreMark/MHz |
+| Dhrystone 2.1 | 63,694.23 Dhrystones/s | 0.73 DMIPS/MHz |
 
-## 目录
+以上为[验收版本](https://github.com/Zora-Jack/Architect/commit/652fac57f629487f8884280e1b93bd6b69675392)记录的实板成绩。100 MHz 短仿真使用不同的迭代次数，结果与校验信息见[性能测试记录](https://github.com/Zora-Jack/Architect/tree/exp22#性能测试)。
 
-| 路径 | 用途 |
-| --- | --- |
-| `myCPU/` | CPU RTL |
-| `func/` | 功能测试源码、预编译镜像和反汇编 |
-| `gettrace/` | 参考模型工程和 `golden_trace.txt` |
-| `soc_verify/soc_bram/rtl/` | SoC、桥接、配置寄存器和 XCI IP 配置 |
-| `soc_verify/soc_bram/testbench/` | CPU 功能验证平台 |
-| `soc_verify/soc_bram/run_vivado/` | 工程创建脚本和板级约束 |
+## 获取与复现
 
-## 创建与运行 Vivado 工程
-
-已使用的本机工具为 Vivado/XSim 2025.1，安装目录为
-`D:/vivado/2025.1/Vivado`。工程目标器件为 `xc7a200tfbg676-1`。
-
-在分支根目录打开 PowerShell，执行：
-
-```powershell
-Set-Location soc_verify/soc_bram/run_vivado
-& 'D:/vivado/2025.1/Vivado/bin/vivado.bat' -mode batch -source create_project.tcl
-```
-
-打开生成的 `project/loongson.xpr`，运行 Behavioral Simulation，仿真顶层为
-`tb_top`，使用 Run All 完成功能测试和参考 trace 比对。
-
-本分支提交的 XCI 来自 Vivado 2019.2；使用较新 Vivado 时，先检查 Report IP Status，
-按需升级 IP 并重新生成 Output Products。确认 `inst_ram` 的初始化文件仍指向
-本分支的 `func/obj/inst_ram.coe`。综合实现时将 `sources_1` 的顶层设为 `soc_lite_top`。
-板级时钟与功能仿真计时应分别按 PLL 和 testbench 配置核对。
-
-Vivado 工程、缓存、日志、波形和 IP 生成文件按 `.gitignore` 规则忽略，XCI 配置保留。
-
-## 功能测试配置
-
-已有的 `func/obj/` 和 `gettrace/golden_trace.txt` 是配套测试材料。
-若修改测试源码，在已安装 LoongArch32r 交叉工具链的 Linux/WSL 环境中重新编译：
+在 Vivado 2025.1 命令行中运行以下命令，使用新目录创建功能工程并执行 [Cache 定向测试](https://github.com/Zora-Jack/Architect/blob/exp22/verification/cache_check.sv)和课程 AXI SoC 功能仿真。
 
 ```sh
-cd func
-make clean
-make EXP=7
+git clone --single-branch --branch exp22 https://github.com/Zora-Jack/Architect.git exp22
+cd exp22/soc_verify/soc_axi/run_vivado
+vivado -mode batch -source verify.tcl
 ```
 
-`EXP=7` 对应 `SHORT_TEST1=0`、`NOP_INSERT=1`、`TEST1=1`、`TEST2` 至 `TEST9=0`。
-原 Makefile 默认 `EXP=0`，重新构建时显式指定实验编号。
-程序镜像改变后，应同步更新 RAM 初始化内容并重新生成完整的参考 trace。
+两项仿真分别检查 `DIRECTED PASS` 和 `----PASS!!!`。性能测试需回到 `exp22` 仓库根目录，用 Python 3.9 或更高版本将[性能工程](https://github.com/Zora-Jack/Architect/blob/exp22/verification/export_perf.py)导出到尚不存在的目录。
 
-## 已有验证记录
+```sh
+python verification/export_perf.py ../exp22-perf
+```
 
-2026-09-05 保存的实验 7 审查记录显示：四级有效位复位调整后，全量功能仿真通过
-**20/20 个测试点**并输出 `PASS!!!`，结束时间为 **2,024,465 ns**。
-该时间对应实验 7 的 NOP 间隔测试程序，不用于直接比较 exp8/exp9 的性能。
-
-以上为已有仿真记录；本次 README 更新没有重新运行仿真，也不据此声明板级综合、
-实现、时序或上板验收通过。
+导出脚本读取已提交的 HEAD。运行 CoreMark、切换 Dhrystone 及上板操作见 [exp22 使用说明](https://github.com/Zora-Jack/Architect/tree/exp22#性能测试)。复现其他阶段时，请使用对应分支的程序镜像、参考轨迹和工程脚本。
