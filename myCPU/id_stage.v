@@ -66,6 +66,9 @@ module id_stage(
     output wire [4:0]  dest,
     output wire [31:0] rkd_value,
     output wire        is_mul,
+    output wire        mul_to_src1,
+    output wire        mul_to_src2,
+    output wire        mul_to_store,
     output wire        is_div,
     output wire        inst_syscall,
     output wire        inst_ertn,
@@ -276,7 +279,14 @@ end
 // Equality branches can consume the preceding load in EX. Keep all
 // ordering comparisons and indirect jumps on the original ID interlock.
 wire eq_branch = inst_beq || inst_bne;
-wire wait_ex_result = stall_ex && (id_ex_is_mul || (id_ex_res_from_mem && !eq_branch));
+// A product may go directly to the next EX input registers. Keep the
+// original interlock for ID comparisons, CSR, TLB and multiply/divide.
+wire mul_consumer = inst_alu_rr || inst_alu_ri || inst_ld || inst_st;
+wire wait_ex_result = stall_ex && ((id_ex_is_mul && !mul_consumer) ||
+                                  (id_ex_res_from_mem && !eq_branch));
+assign mul_to_src1  = id_ex_is_mul && forward_ex_rj && mul_consumer;
+assign mul_to_src2  = id_ex_is_mul && forward_ex_rkd && inst_alu_rr;
+assign mul_to_store = id_ex_is_mul && forward_ex_rkd && inst_st;
 assign id_ready_go = id_refetch || (!wait_ex_result && !mem_load_wait &&
                      !(br_load_wait && !eq_branch) && !csr_result_wait && !irq_csr_wait);
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;

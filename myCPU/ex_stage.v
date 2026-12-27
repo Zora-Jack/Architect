@@ -15,6 +15,9 @@ module ex_stage(
     input  wire [4:0]  dest,
     input  wire [31:0] rkd_value,
     input  wire        is_mul,
+    input  wire        mul_to_src1,
+    input  wire        mul_to_src2,
+    input  wire        mul_to_store,
     input  wire        is_div,
     input  wire        inst_syscall,
     input  wire        inst_ertn,
@@ -157,10 +160,12 @@ always @(posedge clk) begin
         id_ex_tlbfill<= inst_tlbfill;
         id_ex_tlbrd<= inst_tlbrd;
         id_ex_alu_op <= alu_op;
-        id_ex_alu_src1 <= alu_src1;
-        id_ex_alu_src2 <= alu_src2;
+        // Register the selected word directly. Do not put the DSP path
+        // through the ID branch comparator or replace a store displacement.
+        id_ex_alu_src1 <= mul_to_src1 ? mul_result : alu_src1;
+        id_ex_alu_src2 <= mul_to_src2 ? mul_result : alu_src2;
         id_ex_mem_we <= mem_we_loc;
-        id_ex_rkd_value <= rkd_value;
+        id_ex_rkd_value <= mul_to_store ? mul_result : rkd_value;
         id_ex_res_from_mem <= res_from_mem;
         id_ex_mem_re_loc <= mem_re_loc;
         id_ex_mem_signed <= mem_signed;

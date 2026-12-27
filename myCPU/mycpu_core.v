@@ -49,6 +49,7 @@ wire        gr_we;
 wire [4:0]  dest;
 wire [31:0] rkd_value;
 wire        is_mul;
+wire        mul_to_src1, mul_to_src2, mul_to_store;
 wire        is_div;
 wire        inst_syscall;
 wire        inst_ertn;
@@ -339,6 +340,9 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .mul_to_src1(mul_to_src1),
+    .mul_to_src2(mul_to_src2),
+    .mul_to_store(mul_to_store),
     .inst_cond_br(br_conditional),
     .ex_exception(ex_exception),
     .if_to_id_adjacent(if_to_id_adjacent),
@@ -441,6 +445,9 @@ id_stage u_id_stage (
 );
 
 ex_stage u_ex_stage (
+    .mul_to_src1(mul_to_src1),
+    .mul_to_src2(mul_to_src2),
+    .mul_to_store(mul_to_store),
     .late_redirect(late_redirect),
     .data_tlb_miss(data_tlb_miss),
     .data_page_invalid(data_page_invalid),
