@@ -268,7 +268,7 @@ always @(posedge clk) begin
     end
 end
 
-assign id_ready_go = id_refetch||(!(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
+assign id_ready_go = id_refetch||(!(stall_ex && id_ex_res_from_mem)
                      && !mem_load_wait && !csr_result_wait && !irq_csr_wait);
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush && !ex_br_mispred;
 
@@ -514,7 +514,7 @@ regfile u_regfile(
 assign rj_sel_ex_div =
     forward_ex_rj && id_ex_is_div;
 assign rj_sel_ex_alu =
-    forward_ex_rj && !id_ex_is_div && !id_ex_is_mul;
+    forward_ex_rj && !id_ex_is_div;
 assign rj_sel_mem =
     !rj_sel_ex_div && !rj_sel_ex_alu &&
     forward_mem_rj;
@@ -536,7 +536,7 @@ assign rj_value =
 assign rkd_sel_ex_div =
     forward_ex_rkd && id_ex_is_div;
 assign rkd_sel_ex_alu =
-    forward_ex_rkd && !id_ex_is_div && !id_ex_is_mul;
+    forward_ex_rkd && !id_ex_is_div;
 assign rkd_sel_mem =
     !rkd_sel_ex_div && !rkd_sel_ex_alu &&
     forward_mem_rkd;

@@ -280,7 +280,8 @@ alu u_alu(
     .alu_src2   (id_ex_alu_src2  ),
     .alu_result (alu_result)
     );
-assign ex_forward_result = id_ex_is_counter ? id_ex_counter_value : alu_result;
+assign ex_forward_result = id_ex_is_counter ? id_ex_counter_value :
+                           id_ex_is_mul     ? mul_result : alu_result;
 assign op_result = id_ex_is_counter ? id_ex_counter_value :
                     id_ex_is_mul ? mul_result:
                     id_ex_is_div ? div_result:alu_result;
