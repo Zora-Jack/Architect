@@ -36,6 +36,7 @@ always @(posedge clk) reset <= ~resetn;
 // Named connections carry handshakes, operands, forwarding data and redirects.
 wire        br_taken;
 wire        br_resolve;
+wire        br_defer, late_resolve, late_taken, late_redirect;
 wire [31:0] br_target;
 wire [11:0] alu_op;
 wire [2:0]  mul_op;
@@ -291,6 +292,10 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
                         data_dmw_hit ? data_dmw_paddr : data_tlb_paddr;
 
 if_stage u_if_stage (
+    .br_defer(br_defer),
+    .late_resolve(late_resolve),
+    .late_taken(late_taken),
+    .late_redirect(late_redirect),
     .inst_uncached(inst_uncached),
     .id_pc(pc_reg),
     .br_resolve(br_resolve),
@@ -325,6 +330,11 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .mem_redirect_pending(mem_redirect_pending),
+    .br_defer(br_defer),
+    .late_resolve(late_resolve),
+    .late_taken(late_taken),
+    .late_redirect(late_redirect),
     .br_resolve(br_resolve),
     .if_to_id_pif(if_to_id_pif),
     .if_to_id_ppi(if_to_id_ppi),
@@ -416,6 +426,7 @@ id_stage u_id_stage (
 );
 
 ex_stage u_ex_stage (
+    .late_redirect(late_redirect),
     .data_tlb_miss(data_tlb_miss),
     .data_page_invalid(data_page_invalid),
     .data_page_priv(data_page_priv),

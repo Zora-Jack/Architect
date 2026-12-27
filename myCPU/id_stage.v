@@ -44,6 +44,11 @@ module id_stage(
     input  wire        if_to_id_ppi,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
+    input  wire        mem_redirect_pending,
+    input  wire        late_redirect,
+    output wire        br_defer,
+    output wire        late_resolve,
+    output wire        late_taken,
     output wire        br_resolve,
     output wire        br_taken,
     output wire [31:0] br_target,
@@ -262,8 +267,12 @@ always @(posedge clk) begin
     end
 end
 
-assign id_ready_go = id_refetch||(!(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
-                     && !mem_load_wait && !br_load_wait && !csr_result_wait && !irq_csr_wait);
+// Equality branches can consume the preceding load in EX. Keep all
+// ordering comparisons and indirect jumps on the original ID interlock.
+wire eq_branch = inst_beq || inst_bne;
+wire wait_ex_result = stall_ex && (id_ex_is_mul || (id_ex_res_from_mem && !eq_branch));
+assign id_ready_go = id_refetch || (!wait_ex_result && !mem_load_wait &&
+                     !(br_load_wait && !eq_branch) && !csr_result_wait && !irq_csr_wait);
 assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
@@ -422,7 +431,7 @@ assign id_fire = id_to_ex_valid && ex_allowin;
 assign id_refetch = if_id_valid && refetch_pending;
 
 always @(posedge clk)begin
-    if (reset || pipeline_flush)begin
+    if (reset || pipeline_flush || late_redirect)begin
         refetch_pending <= 1'b0;
     end
     else if (id_fire && !id_refetch && !id_exception && id_changes_mmu)begin
@@ -576,7 +585,35 @@ assign rj_l_rd = (br_rj_value[31] ^ br_rkd_value[31])
               : rj_lu_rd;
 assign rj_ge_rd  = ~rj_l_rd;
 assign rj_geu_rd = ~rj_lu_rd;
-assign br_resolve = id_fire && !id_exception && !id_refetch;
+wire defer_eq = eq_branch && ((stall_ex && id_ex_res_from_mem) || br_load_wait);
+wire resolve_slot = id_fire && !id_exception && !id_refetch;
+assign br_resolve = resolve_slot && !defer_eq;
+assign br_defer = resolve_slot && defer_eq;
+
+// Shadow the EX slot. For a load currently in MEM, normal forwarding
+// already supplies its value. For an adjacent load, save the other source
+// and use the completed MEM value next cycle (or after a miss).
+wire use_load_j = id_ex_res_from_mem && forward_ex_rj;
+wire use_load_k = id_ex_res_from_mem && forward_ex_rkd;
+reg late_valid, late_bne, late_use_mem, late_same;
+reg [31:0] late_left, late_right;
+always @(posedge clk) begin
+    if (reset || pipeline_flush || late_redirect)
+        late_valid <= 1'b0;
+    else if (ex_allowin)
+        late_valid <= br_defer;
+
+    if (br_defer) begin
+        late_use_mem <= use_load_j || use_load_k;
+        late_same <= use_load_j && use_load_k;
+        late_left <= rj_value;
+        late_right <= use_load_k ? rj_value : rkd_value;
+        late_bne <= inst_bne;
+    end
+end
+assign late_resolve = late_valid && ex_allowin && !pipeline_flush && !mem_redirect_pending;
+assign late_taken = late_bne ^ (late_same ||
+                    ((late_use_mem ? final_result : late_left) == late_right));
 assign br_taken = (inst_beq && rj_eq_rd
                    || inst_bne  && !rj_eq_rd
                    || inst_blt  &&  rj_l_rd

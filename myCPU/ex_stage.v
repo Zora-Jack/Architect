@@ -25,6 +25,7 @@ module ex_stage(
     input  wire [31:0] id_csr_wvalue,
     input  wire        pipeline_flush,
     input  wire        mem_redirect_pending,
+    input  wire        late_redirect,
     input  wire        inst_rdcntvh_w,
     input  wire        inst_rdcntid,
     input  wire        inst_counter,
@@ -176,7 +177,8 @@ always @(posedge clk) begin
         id_ex_valid <= 1'b0;
     end
     else if (ex_allowin)begin
-            id_ex_valid <= id_to_ex_valid;
+        // A resolving EX branch advances; only its younger ID slot dies.
+        id_ex_valid <= id_to_ex_valid && !late_redirect;
     end
 end
 

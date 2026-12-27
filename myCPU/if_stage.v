@@ -10,6 +10,10 @@ module if_stage(
     input  wire [31:0] inst_sram_rdata,
     input  wire        inst_uncached,
     input  wire [31:0] id_pc,
+    input  wire        br_defer,
+    input  wire        late_resolve,
+    input  wire        late_taken,
+    output wire        late_redirect,
     input  wire        br_resolve,
     input  wire        br_taken,
     input  wire [31:0] br_target,
@@ -90,6 +94,20 @@ wire predict = btb_valid[pc[10:2]] && lookup[52:32] == pc[31:11]
 // The IF entry cannot be replaced while its response is buffered.
 reg if_pred, id_pred;
 reg [31:0] if_target, id_target;
+
+// Only load-dependent equality branches need this extra checkpoint.
+// Their target is known before the load returns, so compare it in ID.
+reg [31:0] late_pc, late_target;
+reg late_pred, late_bad_target;
+always @(posedge clk) begin
+    if (br_defer) begin
+        late_pc <= id_pc;
+        late_target <= br_target;
+        late_pred <= id_pred;
+        late_bad_target <= id_pred && id_target != br_target;
+    end
+end
+assign late_redirect = late_resolve && ((late_pred != late_taken) || late_bad_target);
 always @(posedge clk) begin
     if (reset) begin
         btb_valid <= 512'b0;
@@ -105,10 +123,12 @@ always @(posedge clk) begin
             id_pred <= if_pred;
             id_target <= if_target;
         end
-        train <= br_taken || (br_resolve && id_pred);
-        train_pc <= id_pc;
-        train_taken <= br_taken;
-        train_target <= br_target;
+        // A correct late prediction needs no last-outcome update.
+        // An older correction takes priority over any wrong-path ID.
+        train <= late_redirect || br_taken || (br_resolve && id_pred);
+        train_pc <= late_redirect ? late_pc : id_pc;
+        train_taken <= late_redirect ? late_taken : br_taken;
+        train_target <= late_redirect ? late_target : br_target;
         if (train)
             btb_valid[train_pc[10:2]] <= train_taken;
     end
@@ -121,14 +141,14 @@ always @(posedge clk)
 // direction and a wrong indirect target both use the normal discard path.
 wire mispredict = br_resolve && ((id_pred != br_taken) ||
                                 (id_pred && id_target != br_target));
-assign fetch_redirect = pipeline_flush || mispredict;
+assign fetch_redirect = pipeline_flush || late_redirect || mispredict;
 assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
 assign fetch_can_issue = !reset && !stall && !fetch_redirect
                             && !fetch_discard && fetch_allowin
                             // Never launch a speculative BTB read into MMIO.
-                            && !(fetch_pending && if_pred && inst_uncached);
+                            && !(inst_uncached && ((fetch_pending && if_pred) || br_defer));
 always @(posedge clk) begin
     if (reset) begin
         pc            <= 32'h1c000000;
@@ -143,6 +163,8 @@ always @(posedge clk) begin
     else begin
         if (pipeline_flush)
             pc <= redirect_pc;
+        else if (late_redirect)
+            pc <= late_taken ? late_target : late_pc + 32'd4;
         else if (mispredict)
             pc <= br_taken ? br_target : id_pc + 32'd4;
         else if (fetch_fire)
