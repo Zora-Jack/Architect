@@ -1,0 +1,13 @@
+Architect — LoongArch32 CPU
+Copyright 2026 Zora-Jack and RuihanJia, each for their own contributions.
+
+The authors license their original contributions to Architect under the
+Apache License, Version 2.0. This covers original work in the course and
+performance branches, including their original RTL, scripts and documentation.
+The grant is limited to rights held by the authors. It does not relicense
+third-party material, including starter code embedded in modified files.
+
+Depending on the branch, this project also includes material from Loongson
+Technology Corporation Limited, the GNU C Library, EEMBC, Reinhold P. Weicker
+and others. Third-party terms and credits are listed in THIRD_PARTY_NOTICES.md.
+See the individual file headers and LICENSES/ for applicable licenses.
