@@ -121,6 +121,9 @@ reg [31:0] id_ex_rkd_value;
 reg        id_ex_is_counter;
 reg [31:0] id_ex_counter_value;
 wire        div_start;
+wire        div_issue;
+wire        div_short;
+wire [31:0] short_quotient, short_remainder;
 wire        div_done;
 wire        div_wait;
 reg        div_sent;
@@ -194,10 +197,16 @@ always @(posedge clk) begin
     end
 
     else begin
-        if (div_start)
-            div_sent <=1'b1;
+        if (div_issue)
+            div_sent <= 1'b1;
 
-        if (id_ex_valid && id_ex_is_div
+        // Both paths use the same holding register under MEM backpressure.
+        if (div_issue && div_short) begin
+            div_result_valid <= 1'b1;
+            div_result_buf <= (id_ex_div_op[1] | id_ex_div_op[3]) ?
+                              short_remainder : short_quotient;
+        end
+        else if (id_ex_valid && id_ex_is_div
             && div_done && !div_result_valid)begin
                 div_result_valid <= 1'b1;
                 div_result_buf   <= (id_ex_div_op[1] | id_ex_div_op[3]) ?
@@ -211,8 +220,15 @@ wire tlbsrch_wait = id_ex_valid && id_ex_tlbsrch && !id_ex_refetch && !id_ex_exc
 assign ex_ready_go = id_ex_refetch || (!tlbsrch_wait && !div_wait && (!ex_is_mem || ex_exception || data_addr_fire));
 assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 //提前取消会被异常冲刷的除法
-assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
+assign div_issue = !reset && id_ex_valid && id_ex_is_div && !div_sent
                    && !ex_exception && !pipeline_flush && !mem_redirect_pending && !id_ex_refetch;
+
+// Register the early result instead of extending the EX -> ID bypass.
+div_shortcut u_div_shortcut(
+    .x(id_ex_div_src1), .y(id_ex_div_src2),
+    .valid(div_short), .quotient(short_quotient), .remainder(short_remainder)
+);
+assign div_start = div_issue && !div_short;
 
 div_ip u_div_ip(
     .aclk(clk),
@@ -297,4 +313,25 @@ assign ex_invtlb_asid = id_ex_alu_src1[9:0];
 assign ex_invtlb_vppn = id_ex_rkd_value[31:13];
 assign ex_invtlb_op = id_ex_invtlb_op;
 assign ex_invtlb_valid = id_ex_invtlb && ex_to_mem_valid && mem_allowin && !reset && !ex_exception && !id_ex_refetch && !mem_redirect_pending;
+endmodule
+
+// 33-bit sign/zero extension in ID lets DIV and DIVU share this test.
+// If |x| < 2|y| the magnitude of the quotient has at most one bit.
+// A zero divisor never qualifies; leave it to the original divider.
+module div_shortcut(
+    input wire [32:0] x, y,
+    output wire valid,
+    output wire [31:0] quotient, remainder
+);
+wire [31:0] ax = x[32] ? -x[31:0] : x[31:0];
+wire [31:0] ay = y[32] ? -y[31:0] : y[31:0];
+wire negative = x[32] ^ y[32];
+// Share the magnitude subtraction between quotient selection and remainder.
+wire [32:0] diff = {1'b0, ax} - {1'b0, ay};
+wire zero_q = diff[32];
+assign valid = {1'b0, ax} < {ay, 1'b0};
+assign quotient = zero_q ? 32'd0 : (negative ? 32'hffffffff : 32'd1);
+// Restore the dividend's sign after subtracting the divisor once.
+assign remainder = zero_q ? x[31:0] :
+                   x[32] ? -diff[31:0] : diff[31:0];
 endmodule
