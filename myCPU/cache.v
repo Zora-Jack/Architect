@@ -61,6 +61,12 @@ module cache (
     reg         writeback_pending;
     reg [1:0]   refill_bank;
 
+    // Snapshot of a Write-Buffer entry writing BRAM on the same edge as a new lookup read.
+    reg         fwd_old_valid;
+    reg         fwd_old_way;
+    reg [3:0]   fwd_old_wstrb;
+    reg [31:0]  fwd_old_wdata;
+
     wire [20:0] tagv [0:1];
     wire [127:0] way_data [0:1];
     wire hit0 = tagv[0][0] && tagv[0][20:1] == req_tag;
@@ -70,6 +76,28 @@ module cache (
     wire [31:0] way0_word = way_data[0][32 * req_bank +: 32];
     wire [31:0] way1_word = way_data[1][32 * req_bank +: 32];
 
+    // Per-way byte-level store-to-load forwarding in parallel with tag compare:
+    // Priority: current Write Buffer (younger) > snapshotted previous Write Buffer > BRAM.
+    wire wb_match_set = wb_valid && wb_index == req_index && wb_bank == req_bank;
+    wire [31:0] way0_fwd_word;
+    wire [31:0] way1_fwd_word;
+    genvar fwd_b;
+    generate
+        for (fwd_b = 0; fwd_b < 4; fwd_b = fwd_b + 1) begin : gen_fwd_byte
+            wire w0_wb  = wb_match_set && !wb_way && wb_wstrb[fwd_b];
+            wire w0_old = fwd_old_valid && !fwd_old_way && fwd_old_wstrb[fwd_b];
+            assign way0_fwd_word[8 * fwd_b +: 8] = w0_wb  ? wb_wdata[8 * fwd_b +: 8] :
+                                                   w0_old ? fwd_old_wdata[8 * fwd_b +: 8] :
+                                                            way0_word[8 * fwd_b +: 8];
+
+            wire w1_wb  = wb_match_set && wb_way && wb_wstrb[fwd_b];
+            wire w1_old = fwd_old_valid && fwd_old_way && fwd_old_wstrb[fwd_b];
+            assign way1_fwd_word[8 * fwd_b +: 8] = w1_wb  ? wb_wdata[8 * fwd_b +: 8] :
+                                                   w1_old ? fwd_old_wdata[8 * fwd_b +: 8] :
+                                                            way1_word[8 * fwd_b +: 8];
+        end
+    endgenerate
+
     wire replace_way = !tagv[0][0] ? 1'b0 :
                        !tagv[1][0] ? 1'b1 : lru[req_index];
     wire victim_in_write_buffer = wb_valid && wb_index == req_index &&
@@ -78,12 +106,8 @@ module cache (
                         (victim_in_write_buffer ||
                          (replace_way ? dirty1[req_index] : dirty0[req_index]));
 
-    // Assume a pending LOOKUP store hits when deciding whether to read RAM.
-    // Only formal acceptance depends on the old Tag comparison.
-    wire write_conflict = !op &&
-        ((state == LOOKUP && req_op && req_bank == offset[3:2]) ||
-         (wb_valid && wb_bank == offset[3:2]));
-    wire lookup_slot = resetn && (state == IDLE || state == LOOKUP) && !write_conflict;
+    // Simple Dual-Port data banks + store-to-load forwarding eliminate hit-write bank stalls.
+    wire lookup_slot = resetn && (state == IDLE || state == LOOKUP);
     wire lookup_ram_read = valid && lookup_slot && !uncached;
     assign addr_ok = lookup_slot && (state == IDLE || hit);
     wire accept = valid && addr_ok;
@@ -97,7 +121,7 @@ module cache (
 
     assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) ||
                                refill_read_response);
-    assign rdata = refill_read_response ? ret_data : (hit_way ? way1_word : way0_word);
+    assign rdata = refill_read_response ? ret_data : (hit_way ? way1_fwd_word : way0_fwd_word);
 
     // The bridge captures a whole victim at once. A bypass store has no refill.
     wire [31:0] req_addr = {req_tag, req_index, req_bank, req_low};
@@ -140,15 +164,18 @@ module cache (
                 wire bank_replace = victim_read && miss_way == WAY;
                 wire bank_refill = refill_beat && !req_uncached && miss_way == WAY && refill_bank == BANK;
                 wire bank_store = resetn && wb_valid && wb_way == WAY && wb_bank == BANK;
-                wire [7:0] bank_addr = bank_store ? wb_index :
-                                       ((bank_refill || bank_replace) ? req_index : index);
+                wire [7:0] bank_waddr = bank_store ? wb_index : req_index;
                 wire [3:0] bank_we = bank_store ? wb_wstrb :
                                      (bank_refill ? 4'b1111 : 4'b0000);
                 wire [31:0] bank_input = bank_store ? wb_wdata : refill_word;
+                wire [7:0] bank_raddr = bank_replace ? req_index : index;
                 cache_data_bank_ram u_bank (
-                    .clka(clk), .ena(bank_lookup || bank_replace || bank_refill || bank_store),
-                    .wea(bank_we), .addra(bank_addr), .dina(bank_input),
-                    .douta(way_data[way][32 * bank +: 32])
+                    .clk(clk),
+                    .ena(bank_refill || bank_store),
+                    .wea(bank_we), .addra(bank_waddr), .dina(bank_input),
+                    .enb(bank_lookup || bank_replace),
+                    .addrb(bank_raddr),
+                    .doutb(way_data[way][32 * bank +: 32])
                 );
             end
         end
@@ -165,6 +192,20 @@ module cache (
             req_bank  <= offset[3:2];
             req_wstrb <= wstrb;
             req_wdata <= wdata;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            fwd_old_valid <= 1'b0;
+        end else if (accept) begin
+            fwd_old_valid <= !op && !uncached && wb_valid &&
+                             wb_index == index && wb_bank == offset[3:2];
+            fwd_old_way   <= wb_way;
+            fwd_old_wstrb <= wb_wstrb;
+            fwd_old_wdata <= wb_wdata;
+        end else begin
+            fwd_old_valid <= 1'b0;
         end
     end
 
@@ -278,16 +319,20 @@ module cache_tagv_ram(input wire clka, ena, wea, input wire [7:0] addra,
         end
 endmodule
 
-module cache_data_bank_ram(input wire clka, ena, input wire [3:0] wea,
+// Simple Dual-Port synchronous data bank RAM (1W + 1R), one cycle read latency.
+module cache_data_bank_ram(input wire clk, ena, input wire [3:0] wea,
                            input wire [7:0] addra, input wire [31:0] dina,
-                           output reg [31:0] douta);
+                           input wire enb, input wire [7:0] addrb,
+                           output reg [31:0] doutb);
     (* ram_style = "block" *) reg [31:0] mem [0:255];
     integer lane;
-    always @(posedge clka)
+    always @(posedge clk)
         if (ena) begin
             for (lane = 0; lane < 4; lane = lane + 1)
                 if (wea[lane])
                     mem[addra][lane*8 +: 8] <= dina[lane*8 +: 8];
-            if (!wea) douta <= mem[addra];
         end
+    always @(posedge clk)
+        if (enb)
+            doutb <= mem[addrb];
 endmodule
