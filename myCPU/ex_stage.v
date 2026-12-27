@@ -2,11 +2,16 @@
 // shared LSU (with uncached/counter debug-FIFO drain barrier), decoupled E1 branch
 // resolution, Slot-0 DIV/TLB/CSR, and Late-E2 operand resolution & stall capture.
 module ex_stage(
-    input  wire        data_tlb_miss,
-    input  wire        data_page_invalid,
-    input  wire        data_page_priv,
-    input  wire        data_page_clean,
-    input  wire        data_uncached,
+    input  wire        data_tlb_miss0,
+    input  wire        data_page_invalid0,
+    input  wire        data_page_priv0,
+    input  wire        data_page_clean0,
+    input  wire        data_uncached0,
+    input  wire        data_tlb_miss1,
+    input  wire        data_page_invalid1,
+    input  wire        data_page_priv1,
+    input  wire        data_page_clean1,
+    input  wire        data_uncached1,
     input  wire        dbg_fifo_empty,
     input  wire        ex_mem_valid0,
     input  wire        mem_wb_valid0,
@@ -109,14 +114,22 @@ module ex_stage(
     input  wire [3:0]  mem_we_loc1,
     input  wire        mem_signed1,
     input  wire [3:0]  mem_re_loc1,
-    // Shared Data SRAM outputs
+    // Dual-port Data SRAM outputs (Port 0 = primary/single mem; Port 1 = secondary dual-mem)
     output wire        data_sram_req,
     output wire        data_sram_wr,
     output wire [1:0]  data_sram_size,
     output wire [3:0]  data_sram_wstrb,
-    output wire [31:0] data_vaddr,
+    output wire [31:0] data_vaddr0,
+    output wire [31:0] data_vaddr1,
+    output wire        data_p0_from_s1,
     output wire [31:0] data_sram_wdata,
+    output wire        data_sram_req1,
+    output wire        data_sram_wr1,
+    output wire [1:0]  data_sram_size1,
+    output wire [3:0]  data_sram_wstrb1,
+    output wire [31:0] data_sram_wdata1,
     output wire        data_addr_fire,
+    output wire        data_dual_fire,
     // Handshake & forwarding outputs
     output wire        ex_allowin,
     output wire        ex_to_mem_valid0,
@@ -324,18 +337,19 @@ assign div_wait = id_ex_valid0 && id_ex_is_div0 && !div_done && !div_result_vali
 wire [31:0] div_result = div_result_valid ? div_result_buf :
                          (div_want_rem ? div_remainder : div_quotient);
 
-// --- Shared LSU with dedicated fast address adder (cuts ALU barrel shifter out of TLB path!) ---
+// --- Dual LSU with independent fast address adders (cuts ALU barrel shifter out of TLB path!) ---
 wire        s0_is_mem        = id_ex_res_from_mem0 || (|id_ex_mem_we0);
 wire        s1_is_mem        = id_ex_valid1 && (id_ex_res_from_mem1 || (|id_ex_mem_we1));
-wire        ex_is_mem        = s0_is_mem || s1_is_mem;
-wire        lsu_from_s1      = s1_is_mem;
+wire        p0_from_s1       = !s0_is_mem && s1_is_mem;
+assign      data_p0_from_s1  = p0_from_s1;
 
-wire [31:0] lsu_base         = lsu_from_s1 ? id_ex_alu_src1_1 : id_ex_alu_src1_0;
-wire [31:0] lsu_offs         = lsu_from_s1 ? id_ex_alu_src2_1 : id_ex_alu_src2_0;
-wire [31:0] lsu_vaddr        = lsu_base + lsu_offs;
+wire [31:0] lsu_vaddr0       = id_ex_alu_src1_0 + id_ex_alu_src2_0;
+wire [31:0] lsu_vaddr1       = id_ex_alu_src1_1 + id_ex_alu_src2_1;
+assign      data_vaddr0      = lsu_vaddr0;
+assign      data_vaddr1      = lsu_vaddr1;
 
-assign alu_result0 = s0_is_mem ? lsu_vaddr : alu0_raw;
-assign alu_result1 = s1_is_mem ? lsu_vaddr : alu1_raw;
+assign alu_result0 = s0_is_mem ? lsu_vaddr0 : alu0_raw;
+assign alu_result1 = s1_is_mem ? lsu_vaddr1 : alu1_raw;
 
 wire [31:0] ex_counter_value = id_ex_rdcntvh_w0 ? stable_counter[63:32] : stable_counter[31:0];
 assign op_result0 = id_ex_is_counter0 ? ex_counter_value :
@@ -411,46 +425,61 @@ wire ex_mispred_raw  = ex_mispred_dir || ex_mispred_tgt;
 
 // Gate speculative Slot-1 memory operations if older Slot-0 E1 branch mispredicts.
 wire s0_br_mispred_gate = s0_e1_br && !id_ex_exception0 && !id_ex_refetch0 && ex_mispred_raw;
-wire s1_mem_killed      = lsu_from_s1 && s0_br_mispred_gate;
-wire ex_is_mem_eff      = ex_is_mem && !s1_mem_killed;
+wire s1_mem_killed      = s1_is_mem && s0_br_mispred_gate;
 
-// --- LSU exception & request generation ---
-wire        lsu_res_from_mem = lsu_from_s1 ? id_ex_res_from_mem1 : id_ex_res_from_mem0;
-wire [3:0]  lsu_mem_we       = lsu_from_s1 ? id_ex_mem_we1       : id_ex_mem_we0;
-wire [3:0]  lsu_mem_re       = lsu_from_s1 ? id_ex_mem_re_loc1   : id_ex_mem_re_loc0;
-wire [31:0] lsu_rkd_value    = lsu_from_s1 ? id_ex_rkd_value1    : id_ex_rkd_value0;
-wire [31:0] lsu_rkd_e2       = lsu_from_s1 ? eff_rkd1            : eff_rkd0;
-wire        lsu_is_store     = |lsu_mem_we;
+// --- Dual LSU exception & request generation ---
+wire s0_is_store = |id_ex_mem_we0;
+wire s1_is_store = |id_ex_mem_we1;
 
-wire lsu_ex_ale = ex_is_mem &&
-                  (((lsu_mem_re == 4'b1111 || lsu_mem_we == 4'b1111) && (|lsu_vaddr[1:0])) ||
-                   ((lsu_mem_re == 4'b0011 || lsu_mem_we == 4'b0011) && lsu_vaddr[0]));
+wire s0_ex_ale = s0_is_mem &&
+                 (((id_ex_mem_re_loc0 == 4'b1111 || id_ex_mem_we0 == 4'b1111) && (|lsu_vaddr0[1:0])) ||
+                  ((id_ex_mem_re_loc0 == 4'b0011 || id_ex_mem_we0 == 4'b0011) && lsu_vaddr0[0]));
+wire s0_check_page = id_ex_valid0 && s0_is_mem && !id_ex_refetch0 && !id_ex_exception0 && !s0_ex_ale;
+wire s0_ex_tlbr    = s0_check_page && data_tlb_miss0;
+wire s0_ex_pil     = s0_check_page && id_ex_res_from_mem0 && data_page_invalid0;
+wire s0_ex_pis     = s0_check_page && s0_is_store         && data_page_invalid0;
+wire s0_ex_ppi     = s0_check_page && data_page_priv0;
+wire s0_ex_pme     = s0_check_page && s0_is_store         && data_page_clean0;
+wire s0_lsu_exc    = s0_ex_ale || s0_ex_tlbr || s0_ex_pil || s0_ex_pis || s0_ex_ppi || s0_ex_pme;
+wire [5:0] s0_lsu_ecode = s0_ex_ale  ? 6'h09 :
+                          s0_ex_tlbr ? 6'h3f :
+                          s0_ex_pil  ? 6'h01 :
+                          s0_ex_pis  ? 6'h02 :
+                          s0_ex_ppi  ? 6'h07 :
+                          s0_ex_pme  ? 6'h04 : 6'h00;
 
-wire lsu_check_page = id_ex_valid0 && ex_is_mem && !id_ex_refetch0 && !id_ex_exception0 && !lsu_ex_ale;
-wire lsu_ex_tlbr    = lsu_check_page && data_tlb_miss;
-wire lsu_ex_pil     = lsu_check_page && lsu_res_from_mem && data_page_invalid;
-wire lsu_ex_pis     = lsu_check_page && lsu_is_store     && data_page_invalid;
-wire lsu_ex_ppi     = lsu_check_page && data_page_priv;
-wire lsu_ex_pme     = lsu_check_page && lsu_is_store     && data_page_clean;
-wire lsu_ex_exc     = lsu_ex_ale || lsu_ex_tlbr || lsu_ex_pil || lsu_ex_pis || lsu_ex_ppi || lsu_ex_pme;
-wire [5:0] lsu_ecode = lsu_ex_ale  ? 6'h09 :
-                       lsu_ex_tlbr ? 6'h3f :
-                       lsu_ex_pil  ? 6'h01 :
-                       lsu_ex_pis  ? 6'h02 :
-                       lsu_ex_ppi  ? 6'h07 :
-                       lsu_ex_pme  ? 6'h04 : 6'h00;
+wire s1_ex_ale = s1_is_mem &&
+                 (((id_ex_mem_re_loc1 == 4'b1111 || id_ex_mem_we1 == 4'b1111) && (|lsu_vaddr1[1:0])) ||
+                  ((id_ex_mem_re_loc1 == 4'b0011 || id_ex_mem_we1 == 4'b0011) && lsu_vaddr1[0]));
+wire s1_check_page = id_ex_valid0 && s1_is_mem && !s0_br_mispred_gate && !id_ex_refetch0 && !id_ex_exception0 && !s1_ex_ale;
+wire s1_ex_tlbr    = s1_check_page && data_tlb_miss1;
+wire s1_ex_pil     = s1_check_page && id_ex_res_from_mem1 && data_page_invalid1;
+wire s1_ex_pis     = s1_check_page && s1_is_store         && data_page_invalid1;
+wire s1_ex_ppi     = s1_check_page && data_page_priv1;
+wire s1_ex_pme     = s1_check_page && s1_is_store         && data_page_clean1;
+wire s1_lsu_exc    = s1_ex_ale || s1_ex_tlbr || s1_ex_pil || s1_ex_pis || s1_ex_ppi || s1_ex_pme;
+wire [5:0] s1_lsu_ecode = s1_ex_ale  ? 6'h09 :
+                          s1_ex_tlbr ? 6'h3f :
+                          s1_ex_pil  ? 6'h01 :
+                          s1_ex_pis  ? 6'h02 :
+                          s1_ex_ppi  ? 6'h07 :
+                          s1_ex_pme  ? 6'h04 : 6'h00;
 
-assign ex_exception0 = id_ex_exception0 || (!lsu_from_s1 && lsu_ex_exc);
-assign ex_ecode0     = id_ex_exception0 ? id_ex_ecode0 : lsu_ecode;
+assign ex_exception0 = id_ex_exception0 || s0_lsu_exc;
+assign ex_ecode0     = id_ex_exception0 ? id_ex_ecode0 : s0_lsu_ecode;
 
-assign ex_exception1 = lsu_from_s1 && !s0_br_mispred_gate && lsu_ex_exc;
-assign ex_ecode1     = lsu_ecode;
+assign ex_exception1 = s1_is_mem && !s0_br_mispred_gate && !ex_exception0 && !id_ex_refetch0 && s1_lsu_exc;
+assign ex_ecode1     = s1_lsu_ecode;
+
+wire s0_mem_eff   = id_ex_valid0 && s0_is_mem && !ex_exception0 && !id_ex_refetch0 && !id_ex_ertn0;
+wire s1_mem_eff   = id_ex_valid0 && s1_is_mem && !s1_mem_killed && !ex_exception0 && !ex_exception1 &&
+                    !id_ex_refetch0 && !id_ex_ertn0;
+wire any_mem_eff  = s0_mem_eff || s1_mem_eff;
+wire dual_mem_eff = s0_mem_eff && s1_mem_eff;
 
 // Drain MEM, WB, and Debug Trace Commit FIFO before any uncached MMIO access or
 // stable-counter read so confreg/trace side effects and rdcntv timing stay strictly ordered.
-wire ex_uncached_wait = id_ex_valid0 && ex_is_mem_eff && data_uncached &&
-                        !ex_exception0 && !ex_exception1 &&
-                        !id_ex_refetch0 && !id_ex_ertn0 &&
+wire ex_uncached_wait = ((s0_mem_eff && data_uncached0) || (s1_mem_eff && data_uncached1)) &&
                         (!dbg_fifo_empty || ex_mem_valid0 || mem_wb_valid0);
 
 wire ex_counter_wait  = id_ex_valid0 && id_ex_is_counter0 &&
@@ -461,29 +490,46 @@ wire tlbsrch_wait = id_ex_valid0 && id_ex_tlbsrch0 && !id_ex_refetch0 && !id_ex_
 
 wire ex_ready_go = id_ex_refetch0 ||
                    (!tlbsrch_wait && !div_wait && !ex_counter_wait &&
-                    (!ex_is_mem_eff || ex_exception0 || ex_exception1 || data_addr_fire));
+                    (!any_mem_eff || data_addr_fire));
 assign ex_allowin = !id_ex_valid0 || (ex_ready_go && mem_allowin);
 
-wire ex_mem_allowed = !reset && id_ex_valid0 && !ex_exception0 && !ex_exception1 &&
-                      !id_ex_ertn0 && !mem_redirect_pending && !ex_flush &&
-                      !id_ex_refetch0 && !ex_uncached_wait && !s1_mem_killed;
+wire ex_mem_allowed = !reset && !mem_redirect_pending && !ex_flush && !ex_uncached_wait;
 
-assign data_sram_req   = ex_is_mem_eff && ex_mem_allowed && mem_allowin;
-assign data_addr_fire  = data_sram_req && data_sram_addr_ok;
-assign data_sram_wr    = lsu_is_store;
-assign data_sram_size  = ((lsu_mem_re == 4'b0001) || (lsu_mem_we == 4'b0001)) ? 2'b00 :
-                         ((lsu_mem_re == 4'b0011) || (lsu_mem_we == 4'b0011)) ? 2'b01 : 2'b10;
-assign data_sram_wstrb = ex_mem_allowed ? (lsu_mem_we << lsu_vaddr[1:0]) : 4'b0000;
-assign data_vaddr      = lsu_vaddr;
-assign data_sram_wdata = (lsu_mem_we == 4'b0001) ? {4{lsu_rkd_value[7:0]}}  :
-                         (lsu_mem_we == 4'b0011) ? {2{lsu_rkd_value[15:0]}} :
-                                                   lsu_rkd_value;
+wire [1:0]  s0_mem_size  = ((id_ex_mem_re_loc0 == 4'b0001) || (id_ex_mem_we0 == 4'b0001)) ? 2'b00 :
+                           ((id_ex_mem_re_loc0 == 4'b0011) || (id_ex_mem_we0 == 4'b0011)) ? 2'b01 : 2'b10;
+wire [1:0]  s1_mem_size  = ((id_ex_mem_re_loc1 == 4'b0001) || (id_ex_mem_we1 == 4'b0001)) ? 2'b00 :
+                           ((id_ex_mem_re_loc1 == 4'b0011) || (id_ex_mem_we1 == 4'b0011)) ? 2'b01 : 2'b10;
+wire [3:0]  s0_mem_wstrb = id_ex_mem_we0 << lsu_vaddr0[1:0];
+wire [3:0]  s1_mem_wstrb = id_ex_mem_we1 << lsu_vaddr1[1:0];
+wire [31:0] s0_mem_wdata = (id_ex_mem_we0 == 4'b0001) ? {4{id_ex_rkd_value0[7:0]}}  :
+                           (id_ex_mem_we0 == 4'b0011) ? {2{id_ex_rkd_value0[15:0]}} :
+                                                        id_ex_rkd_value0;
+wire [31:0] s1_mem_wdata = (id_ex_mem_we1 == 4'b0001) ? {4{id_ex_rkd_value1[7:0]}}  :
+                           (id_ex_mem_we1 == 4'b0011) ? {2{id_ex_rkd_value1[15:0]}} :
+                                                        id_ex_rkd_value1;
 
-assign ex_late_st_data = ex_is_mem_eff && !ex_exception0 && !ex_exception1 &&
-                         (lsu_from_s1 ? id_ex_late_st_data1 : id_ex_late_st_data0);
-assign ex_st_wdata_e2  = (lsu_mem_we == 4'b0001) ? {4{lsu_rkd_e2[7:0]}}  :
-                         (lsu_mem_we == 4'b0011) ? {2{lsu_rkd_e2[15:0]}} :
-                                                   lsu_rkd_e2;
+assign data_sram_req    = any_mem_eff && ex_mem_allowed && mem_allowin;
+assign data_sram_req1   = dual_mem_eff && ex_mem_allowed && mem_allowin;
+assign data_addr_fire   = data_sram_req && data_sram_addr_ok;
+assign data_dual_fire   = data_sram_req1 && data_sram_addr_ok;
+assign data_sram_wr     = p0_from_s1 ? s1_is_store  : s0_is_store;
+assign data_sram_size   = p0_from_s1 ? s1_mem_size  : s0_mem_size;
+assign data_sram_wstrb  = (any_mem_eff && ex_mem_allowed) ? (p0_from_s1 ? s1_mem_wstrb : s0_mem_wstrb) : 4'b0000;
+assign data_sram_wdata  = p0_from_s1 ? s1_mem_wdata : s0_mem_wdata;
+
+assign data_sram_wr1    = s1_is_store;
+assign data_sram_size1  = s1_mem_size;
+assign data_sram_wstrb1 = (dual_mem_eff && ex_mem_allowed) ? s1_mem_wstrb : 4'b0000;
+assign data_sram_wdata1 = s1_mem_wdata;
+
+// At most one slot in a dual-issue pair can be a store, so late store data is unique.
+wire        st_from_s1 = s1_is_mem && s1_is_store;
+wire [3:0]  st_we_sel  = st_from_s1 ? id_ex_mem_we1 : id_ex_mem_we0;
+wire [31:0] st_rkd_e2  = st_from_s1 ? eff_rkd1      : eff_rkd0;
+assign ex_late_st_data = (s0_mem_eff && id_ex_late_st_data0) || (s1_mem_eff && id_ex_late_st_data1);
+assign ex_st_wdata_e2  = (st_we_sel == 4'b0001) ? {4{st_rkd_e2[7:0]}}  :
+                         (st_we_sel == 4'b0011) ? {2{st_rkd_e2[15:0]}} :
+                                                  st_rkd_e2;
 
 assign ex_invtlb_asid  = id_ex_alu_src1_0[9:0];
 assign ex_invtlb_vppn  = id_ex_rkd_value0[31:13];

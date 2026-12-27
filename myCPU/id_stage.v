@@ -777,7 +777,7 @@ wire s1_can_issue =
     !id_exception0 && !s0_serializing &&
     !s1_id_exception && !s1_serializing &&
     s1_late_ok &&
-    !(s0_is_mem && s1_is_mem) &&
+    !(s0_is_st && s1_is_st) &&
     !(is_mul0 && is_mul1) &&
     !(s0_is_br_or_pred && s1_is_br_or_pred) &&
     !(id_late_br0 && s1_is_mem);

@@ -31,6 +31,18 @@ module tlb
     output wire                       s1_d,
     output wire                       s1_v,
 
+    // search port 2 (for secondary dual-issue load/store)
+    input  wire [18:0]                s2_vppn,
+    input  wire                       s2_va_bit12,
+    input  wire [9:0]                 s2_asid,
+    output wire                       s2_found,
+    output wire [19:0]                s2_ppn,
+    output wire [5:0]                 s2_ps,
+    output wire [1:0]                 s2_plv,
+    output wire [1:0]                 s2_mat,
+    output wire                       s2_d,
+    output wire                       s2_v,
+
     // invtlb opcode
     input  wire                       invtlb_valid,
     input  wire [4:0]                 invtlb_op,
@@ -96,6 +108,7 @@ reg   tlb_v1 [TLBNUM-1:0];
 //查找
 wire [TLBNUM-1:0] match0 ;
 wire [TLBNUM-1:0] match1 ;
+wire [TLBNUM-1:0] match2 ;
 wire [TLBNUM-1:0] invt_match;
 
 
@@ -171,6 +184,38 @@ assign s1_plv = s1_is_1  ? tlb_plv1[s1_index] : tlb_plv0[s1_index];
 assign s1_mat = s1_is_1  ? tlb_mat1[s1_index] : tlb_mat0[s1_index];
 assign s1_d   = s1_is_1  ? tlb_d1[s1_index]   : tlb_d0[s1_index];
 assign s1_v   = s1_is_1  ? tlb_v1[s1_index]   : tlb_v0[s1_index];
+
+genvar k;
+generate
+    for (k = 0; k < TLBNUM; k = k + 1) begin : gen_tlb_match2
+        assign match2[k] =
+            tlb_e[k]
+            && (tlb_g[k] || (s2_asid == tlb_asid[k]))
+            && (s2_vppn[18:9] == tlb_vppn[k][18:9])
+            && (tlb_ps4MB[k] || (s2_vppn[8:0] == tlb_vppn[k][8:0]));
+    end
+endgenerate
+
+assign s2_found = |match2;
+
+wire [$clog2(TLBNUM)-1:0] s2_index;
+assign s2_index[0] = match2[1] | match2[3] | match2[5] | match2[7]
+                   | match2[9] | match2[11] | match2[13] | match2[15];
+assign s2_index[1] = match2[2] | match2[3] | match2[6] | match2[7]
+                   | match2[10] | match2[11] | match2[14] | match2[15];
+assign s2_index[2] = match2[4] | match2[5] | match2[6] | match2[7]
+                   | match2[12] | match2[13] | match2[14] | match2[15];
+assign s2_index[3] = match2[8] | match2[9] | match2[10] | match2[11]
+                   | match2[12] | match2[13] | match2[14] | match2[15];
+
+wire s2_large = tlb_ps4MB[s2_index];
+assign s2_ps  = s2_large ? 6'd21 : 6'd12;
+wire s2_is_1  = s2_large ? s2_vppn[8] : s2_va_bit12;
+assign s2_ppn = s2_is_1  ? tlb_ppn1[s2_index] : tlb_ppn0[s2_index];
+assign s2_plv = s2_is_1  ? tlb_plv1[s2_index] : tlb_plv0[s2_index];
+assign s2_mat = s2_is_1  ? tlb_mat1[s2_index] : tlb_mat0[s2_index];
+assign s2_d   = s2_is_1  ? tlb_d1[s2_index]   : tlb_d0[s2_index];
+assign s2_v   = s2_is_1  ? tlb_v1[s2_index]   : tlb_v0[s2_index];
 
 // 写口：在时钟上升沿，将整条表项写入 w_index 指定的槽
 always @(posedge clk) begin

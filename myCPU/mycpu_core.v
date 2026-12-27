@@ -4,6 +4,7 @@ module mycpu_core(
     input  wire        resetn,
     output wire        inst_uncached,
     output wire        data_uncached,
+    output wire        data_uncached1,
     // inst sram interface
     output wire        inst_sram_req,
     output wire        inst_sram_wr,
@@ -18,7 +19,7 @@ module mycpu_core(
     input  wire [31:0] inst_sram_rdata2,
     input  wire [31:0] inst_sram_rdata3,
     input  wire [31:0] inst_sram_rdata4,
-    // data sram interface
+    // data sram interface (Port 0 primary + Port 1 secondary dual-mem)
     output wire        data_sram_req,
     output wire        data_sram_wr,
     output wire [1:0]  data_sram_size,
@@ -27,9 +28,16 @@ module mycpu_core(
     output wire [31:0] data_sram_wdata,
     output wire        data_sram_wdata_e2_en,
     output wire [31:0] data_sram_wdata_e2,
+    output wire        data_sram_req1,
+    output wire        data_sram_wr1,
+    output wire [1:0]  data_sram_size1,
+    output wire [3:0]  data_sram_wstrb1,
+    output wire [31:0] data_sram_addr1,
+    output wire [31:0] data_sram_wdata1,
     input  wire        data_sram_addr_ok,
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata,
+    input  wire [31:0] data_sram_rdata1,
     // trace debug interface
     output wire [31:0] debug_wb_pc,
     output wire [ 3:0] debug_wb_rf_we,
@@ -286,6 +294,8 @@ wire        id_ex_valid1;
 wire        id_ex_mem_signed1;
 wire [3:0]  id_ex_mem_re_loc1;
 wire        data_addr_fire;
+wire        data_dual_fire;
+wire        data_p0_from_s1;
 
 // MEM -> WB / ID signals
 wire        ex_mem_has_late_br;
@@ -399,17 +409,18 @@ wire        tlbsrch_csr_busy;
 wire        tlbsrch_found;
 wire [3:0]  tlbsrch_index;
 
-// MMU / Address Translation
+// MMU / Address Translation (Fetch = s0, Data Slot 0 / TLB ops = s1, Data Slot 1 = s2)
 wire [31:0] fetch_vaddr;
-wire [31:0] data_vaddr;
-wire [1:0]  crmd_datf, crmd_datm, s0_mat, s1_mat;
+wire [31:0] data_vaddr0;
+wire [31:0] data_vaddr1;
+wire [1:0]  crmd_datf, crmd_datm, s0_mat, s1_mat, s2_mat;
 wire        crmd_da, crmd_pg;
 wire [1:0]  current_plv;
 wire [31:0] dmw0, dmw1;
-wire        s0_found, s0_v, s1_v, s1_d;
-wire [1:0]  s0_plv, s1_plv;
-wire [19:0] s0_ppn, s1_ppn;
-wire [5:0]  s0_ps, s1_ps;
+wire        s0_found, s0_v, s1_v, s1_d, s2_found, s2_v, s2_d;
+wire [1:0]  s0_plv, s1_plv, s2_plv;
+wire [19:0] s0_ppn, s1_ppn, s2_ppn;
+wire [5:0]  s0_ps, s1_ps, s2_ps;
 
 wire direct_addr_mode = crmd_da && !crmd_pg;
 wire mapped_addr_mode = !crmd_da && crmd_pg;
@@ -417,41 +428,64 @@ wire dmw0_plv_ok      = (current_plv == 2'd0 && dmw0[0]) || (current_plv == 2'd3
 wire dmw1_plv_ok      = (current_plv == 2'd0 && dmw1[0]) || (current_plv == 2'd3 && dmw1[3]);
 wire fetch_dmw0_hit   = (fetch_vaddr[31:29] == dmw0[31:29]) && dmw0_plv_ok;
 wire fetch_dmw1_hit   = (fetch_vaddr[31:29] == dmw1[31:29]) && dmw1_plv_ok;
-wire data_dmw0_hit    = (data_vaddr[31:29]  == dmw0[31:29]) && dmw0_plv_ok;
-wire data_dmw1_hit    = (data_vaddr[31:29]  == dmw1[31:29]) && dmw1_plv_ok;
+wire data0_dmw0_hit   = (data_vaddr0[31:29] == dmw0[31:29]) && dmw0_plv_ok;
+wire data0_dmw1_hit   = (data_vaddr0[31:29] == dmw1[31:29]) && dmw1_plv_ok;
+wire data1_dmw0_hit   = (data_vaddr1[31:29] == dmw0[31:29]) && dmw0_plv_ok;
+wire data1_dmw1_hit   = (data_vaddr1[31:29] == dmw1[31:29]) && dmw1_plv_ok;
 wire fetch_dmw_hit    = fetch_dmw0_hit || fetch_dmw1_hit;
-wire data_dmw_hit     = data_dmw0_hit  || data_dmw1_hit;
+wire data0_dmw_hit    = data0_dmw0_hit || data0_dmw1_hit;
+wire data1_dmw_hit    = data1_dmw0_hit || data1_dmw1_hit;
 wire fetch_uses_tlb   = mapped_addr_mode && !fetch_dmw_hit;
-wire data_uses_tlb    = mapped_addr_mode && !data_dmw_hit;
+wire data0_uses_tlb   = mapped_addr_mode && !data0_dmw_hit;
+wire data1_uses_tlb   = mapped_addr_mode && !data1_dmw_hit;
 
 wire fetch_tlb_miss     = fetch_uses_tlb && !s0_found;
-wire data_tlb_miss      = data_uses_tlb  && !tlbsrch_found;
+wire data_tlb_miss0     = data0_uses_tlb && !tlbsrch_found;
+wire data_tlb_miss1     = data1_uses_tlb && !s2_found;
 wire fetch_page_invalid = fetch_uses_tlb && s0_found && !s0_v;
 wire fetch_page_priv    = fetch_uses_tlb && s0_found && s0_v && (current_plv > s0_plv);
-wire data_page_invalid  = data_uses_tlb  && tlbsrch_found && !s1_v;
-wire data_page_priv     = data_uses_tlb  && tlbsrch_found && s1_v && (current_plv > s1_plv);
-wire data_page_clean    = data_uses_tlb  && tlbsrch_found && s1_v && (current_plv <= s1_plv) && !s1_d;
+wire data_page_invalid0 = data0_uses_tlb && tlbsrch_found && !s1_v;
+wire data_page_priv0    = data0_uses_tlb && tlbsrch_found && s1_v && (current_plv > s1_plv);
+wire data_page_clean0   = data0_uses_tlb && tlbsrch_found && s1_v && (current_plv <= s1_plv) && !s1_d;
+wire data_page_invalid1 = data1_uses_tlb && s2_found && !s2_v;
+wire data_page_priv1    = data1_uses_tlb && s2_found && s2_v && (current_plv > s2_plv);
+wire data_page_clean1   = data1_uses_tlb && s2_found && s2_v && (current_plv <= s2_plv) && !s2_d;
 
 wire [1:0] fetch_mat = direct_addr_mode ? crmd_datf :
                        fetch_dmw0_hit   ? dmw0[5:4] :
                        fetch_dmw1_hit   ? dmw1[5:4] : s0_mat;
-wire [1:0] data_mat  = direct_addr_mode ? crmd_datm :
-                       data_dmw0_hit    ? dmw0[5:4] :
-                       data_dmw1_hit    ? dmw1[5:4] : s1_mat;
-assign inst_uncached = (fetch_mat != 2'b01);
-assign data_uncached = (data_mat  != 2'b01);
+wire [1:0] data_mat0 = direct_addr_mode ? crmd_datm :
+                       data0_dmw0_hit   ? dmw0[5:4] :
+                       data0_dmw1_hit   ? dmw1[5:4] : s1_mat;
+wire [1:0] data_mat1 = direct_addr_mode ? crmd_datm :
+                       data1_dmw0_hit   ? dmw0[5:4] :
+                       data1_dmw1_hit   ? dmw1[5:4] : s2_mat;
+wire data_uncached0_loc = (data_mat0 != 2'b01);
+wire data_uncached1_loc = (data_mat1 != 2'b01);
+
+assign inst_uncached  = (fetch_mat != 2'b01);
+assign data_uncached  = data_p0_from_s1 ? data_uncached1_loc : data_uncached0_loc;
+assign data_uncached1 = data_uncached1_loc;
 
 wire [31:0] fetch_dmw_paddr = {fetch_dmw0_hit ? dmw0[27:25] : dmw1[27:25], fetch_vaddr[28:0]};
-wire [31:0] data_dmw_paddr  = {data_dmw0_hit  ? dmw0[27:25] : dmw1[27:25], data_vaddr[28:0]};
+wire [31:0] data0_dmw_paddr = {data0_dmw0_hit ? dmw0[27:25] : dmw1[27:25], data_vaddr0[28:0]};
+wire [31:0] data1_dmw_paddr = {data1_dmw0_hit ? dmw0[27:25] : dmw1[27:25], data_vaddr1[28:0]};
 wire [31:0] fetch_tlb_paddr = (s0_ps == 6'd21) ? {s0_ppn[19:9], fetch_vaddr[20:0]} :
                                                  {s0_ppn, fetch_vaddr[11:0]};
-wire [31:0] data_tlb_paddr  = (s1_ps == 6'd21) ? {s1_ppn[19:9], data_vaddr[20:0]} :
-                                                 {s1_ppn, data_vaddr[11:0]};
+wire [31:0] data0_tlb_paddr = (s1_ps == 6'd21) ? {s1_ppn[19:9], data_vaddr0[20:0]} :
+                                                 {s1_ppn, data_vaddr0[11:0]};
+wire [31:0] data1_tlb_paddr = (s2_ps == 6'd21) ? {s2_ppn[19:9], data_vaddr1[20:0]} :
+                                                 {s2_ppn, data_vaddr1[11:0]};
 
-assign inst_sram_addr = direct_addr_mode ? fetch_vaddr :
-                        fetch_dmw_hit    ? fetch_dmw_paddr : fetch_tlb_paddr;
-assign data_sram_addr = direct_addr_mode ? data_vaddr :
-                        data_dmw_hit     ? data_dmw_paddr  : data_tlb_paddr;
+wire [31:0] data_paddr0 = direct_addr_mode ? data_vaddr0 :
+                          data0_dmw_hit    ? data0_dmw_paddr : data0_tlb_paddr;
+wire [31:0] data_paddr1 = direct_addr_mode ? data_vaddr1 :
+                          data1_dmw_hit    ? data1_dmw_paddr : data1_tlb_paddr;
+
+assign inst_sram_addr  = direct_addr_mode ? fetch_vaddr :
+                         fetch_dmw_hit    ? fetch_dmw_paddr : fetch_tlb_paddr;
+assign data_sram_addr  = data_p0_from_s1  ? data_paddr1     : data_paddr0;
+assign data_sram_addr1 = data_paddr1;
 
 // --- Stage Instances ---
 bpu u_bpu (
@@ -710,11 +744,16 @@ id_stage u_id_stage (
 );
 
 ex_stage u_ex_stage (
-    .data_tlb_miss       (data_tlb_miss       ),
-    .data_page_invalid   (data_page_invalid   ),
-    .data_page_priv      (data_page_priv      ),
-    .data_page_clean     (data_page_clean     ),
-    .data_uncached       (data_uncached       ),
+    .data_tlb_miss0      (data_tlb_miss0      ),
+    .data_page_invalid0  (data_page_invalid0  ),
+    .data_page_priv0     (data_page_priv0     ),
+    .data_page_clean0    (data_page_clean0    ),
+    .data_uncached0      (data_uncached0_loc  ),
+    .data_tlb_miss1      (data_tlb_miss1      ),
+    .data_page_invalid1  (data_page_invalid1  ),
+    .data_page_priv1     (data_page_priv1     ),
+    .data_page_clean1    (data_page_clean1    ),
+    .data_uncached1      (data_uncached1_loc  ),
     .dbg_fifo_empty      (dbg_fifo_empty      ),
     .ex_mem_valid0       (ex_mem_valid0       ),
     .mem_wb_valid0       (mem_wb_valid0       ),
@@ -819,9 +858,17 @@ ex_stage u_ex_stage (
     .data_sram_wr        (data_sram_wr        ),
     .data_sram_size      (data_sram_size      ),
     .data_sram_wstrb     (data_sram_wstrb     ),
-    .data_vaddr          (data_vaddr          ),
+    .data_vaddr0         (data_vaddr0         ),
+    .data_vaddr1         (data_vaddr1         ),
+    .data_p0_from_s1     (data_p0_from_s1     ),
     .data_sram_wdata     (data_sram_wdata     ),
+    .data_sram_req1      (data_sram_req1      ),
+    .data_sram_wr1       (data_sram_wr1       ),
+    .data_sram_size1     (data_sram_size1     ),
+    .data_sram_wstrb1    (data_sram_wstrb1    ),
+    .data_sram_wdata1    (data_sram_wdata1    ),
     .data_addr_fire      (data_addr_fire      ),
+    .data_dual_fire      (data_dual_fire      ),
     .ex_allowin          (ex_allowin          ),
     .ex_to_mem_valid0    (ex_to_mem_valid0    ),
     .ex_to_mem_valid1    (ex_to_mem_valid1    ),
@@ -920,8 +967,10 @@ mem_stage u_mem_stage (
     .reset                (reset                ),
     .data_sram_data_ok    (data_sram_data_ok    ),
     .data_sram_rdata      (data_sram_rdata      ),
+    .data_sram_rdata1     (data_sram_rdata1     ),
     .pipeline_flush       (pipeline_flush       ),
     .data_addr_fire       (data_addr_fire       ),
+    .data_dual_fire       (data_dual_fire       ),
     .wb_allowin           (wb_allowin           ),
     .ex_to_mem_valid0     (ex_to_mem_valid0     ),
     .ex_exception0        (ex_exception0        ),
@@ -1179,8 +1228,8 @@ assign tlbrd_elo0 = {4'b0, tlbrd_ppn0, 1'b0, tlbrd_g, tlbrd_mat0, tlbrd_plv0, tl
 assign tlbrd_elo1 = {4'b0, tlbrd_ppn1, 1'b0, tlbrd_g, tlbrd_mat1, tlbrd_plv1, tlbrd_d1, tlbrd_v1};
 
 wire [18:0] s1_vppn    = id_ex_invtlb0 ? ex_invtlb_vppn :
-                         id_ex_tlbsrch0 ? tlb_vppn : data_vaddr[31:13];
-wire        s1_va_bit12 = (id_ex_invtlb0 || id_ex_tlbsrch0) ? 1'b0 : data_vaddr[12];
+                         id_ex_tlbsrch0 ? tlb_vppn : data_vaddr0[31:13];
+wire        s1_va_bit12 = (id_ex_invtlb0 || id_ex_tlbsrch0) ? 1'b0 : data_vaddr0[12];
 wire [9:0]  s1_asid    = id_ex_invtlb0 ? ex_invtlb_asid : tlb_asid;
 assign tlb_write_index = tlb_fill_we ? tlb_fill_index : tlb_index;
 
@@ -1206,6 +1255,16 @@ tlb u_tlb (
     .s1_d         (s1_d              ),
     .s1_ppn       (s1_ppn            ),
     .s1_ps        (s1_ps             ),
+    .s2_vppn      (data_vaddr1[31:13]),
+    .s2_va_bit12  (data_vaddr1[12]   ),
+    .s2_asid      (tlb_asid          ),
+    .s2_found     (s2_found          ),
+    .s2_ppn       (s2_ppn            ),
+    .s2_ps        (s2_ps             ),
+    .s2_plv       (s2_plv            ),
+    .s2_mat       (s2_mat            ),
+    .s2_d         (s2_d              ),
+    .s2_v         (s2_v              ),
     .invtlb_valid (ex_invtlb_valid   ),
     .invtlb_op    (ex_invtlb_op      ),
     .we           (tlb_we            ),

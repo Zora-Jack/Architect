@@ -5,8 +5,10 @@ module mem_stage(
     input  wire        reset,
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata,
+    input  wire [31:0] data_sram_rdata1,
     input  wire        pipeline_flush,
     input  wire        data_addr_fire,
+    input  wire        data_dual_fire,
     input  wire        wb_allowin,
     // Slot 0 inputs from EX (full capabilities + Late-E2)
     input  wire        ex_to_mem_valid0,
@@ -145,8 +147,10 @@ reg [3:0]  ex_mem_mem_re0;
 reg        ex_mem_signed1;
 reg [3:0]  ex_mem_mem_re1;
 reg        ex_mem_mem_req;
+reg        ex_mem_dual_mem;
 reg        mem_data_arrived;
 reg [31:0] mem_rdata_buf;
+reg [31:0] mem_rdata1_buf;
 
 // Late-E2 ALU, Branch, and Store-Data registers (pure FFs for fast 50 MHz E2 execution!)
 reg        ex_mem_late_alu0;
@@ -195,8 +199,10 @@ always @(posedge clk) begin
         ex_mem_valid0       <= 1'b0;
         ex_mem_valid1       <= 1'b0;
         ex_mem_mem_req      <= 1'b0;
+        ex_mem_dual_mem     <= 1'b0;
         mem_data_arrived    <= 1'b0;
         mem_rdata_buf       <= 32'b0;
+        mem_rdata1_buf      <= 32'b0;
         ex_mem_late_alu0    <= 1'b0;
         ex_mem_late_alu1    <= 1'b0;
         ex_mem_late_br0     <= 1'b0;
@@ -207,6 +213,7 @@ always @(posedge clk) begin
         ex_mem_valid0       <= ex_to_mem_valid0;
         ex_mem_valid1       <= ex_to_mem_valid1;
         ex_mem_mem_req      <= ex_to_mem_valid0 && data_addr_fire;
+        ex_mem_dual_mem     <= ex_to_mem_valid0 && data_dual_fire;
         mem_data_arrived    <= 1'b0;
         ex_mem_late_st_data <= ex_to_mem_valid0 && data_addr_fire && ex_late_st_data;
         if (ex_to_mem_valid0 && data_addr_fire && ex_late_st_data)
@@ -222,6 +229,7 @@ always @(posedge clk) begin
     end else if (ex_mem_mem_req && data_sram_data_ok && !mem_data_arrived) begin
         mem_data_arrived    <= 1'b1;
         mem_rdata_buf       <= data_sram_rdata;
+        mem_rdata1_buf      <= data_sram_rdata1;
         ex_mem_late_st_data <= 1'b0;
     end
 
@@ -380,30 +388,42 @@ assign mem_redirect_pending =
     (ex_mem_valid1 && ex_mem_exception1) ||
     (ex_mem_has_late_br && !ex_mem_exception0 && !ex_mem_refetch0 && e2_mispred_raw);
 
-// --- Shared load byte/half/word extraction (at most one slot can be a load) ---
-wire [31:0] mem_rdata_eff = mem_data_arrived ? mem_rdata_buf : data_sram_rdata;
-wire        load_from_s1  = ex_mem_valid1 && ex_mem_res_from_mem1;
-wire [1:0]  load_addr_low = load_from_s1 ? ex_mem_op_result1[1:0] : ex_mem_op_result0[1:0];
-wire        load_signed   = load_from_s1 ? ex_mem_signed1         : ex_mem_signed0;
-wire [3:0]  load_re       = load_from_s1 ? ex_mem_mem_re1         : ex_mem_mem_re0;
+// --- Dual load byte/half/word extraction (supports simultaneous LD+LD, LD+ST, ST+LD) ---
+wire [31:0] mem_rdata0_eff   = mem_data_arrived ? mem_rdata_buf  : data_sram_rdata;
+wire [31:0] mem_rdata1_eff   = mem_data_arrived ? mem_rdata1_buf : data_sram_rdata1;
+wire [31:0] mem_s1_raw_rdata = ex_mem_dual_mem  ? mem_rdata1_eff : mem_rdata0_eff;
 
-wire [7:0] load_byte =
-    (load_addr_low == 2'b00) ? mem_rdata_eff[7:0]   :
-    (load_addr_low == 2'b01) ? mem_rdata_eff[15:8]  :
-    (load_addr_low == 2'b10) ? mem_rdata_eff[23:16] :
-                               mem_rdata_eff[31:24];
-wire [15:0] load_half = load_addr_low[1] ? mem_rdata_eff[31:16] : mem_rdata_eff[15:0];
-wire [31:0] load_byte_result = load_signed ? {{24{load_byte[7]}}, load_byte} : {24'b0, load_byte};
-wire [31:0] load_half_result = load_signed ? {{16{load_half[15]}}, load_half} : {16'b0, load_half};
+wire [1:0]  load_addr_low0 = ex_mem_op_result0[1:0];
+wire [7:0]  load_byte0 =
+    (load_addr_low0 == 2'b00) ? mem_rdata0_eff[7:0]   :
+    (load_addr_low0 == 2'b01) ? mem_rdata0_eff[15:8]  :
+    (load_addr_low0 == 2'b10) ? mem_rdata0_eff[23:16] :
+                                mem_rdata0_eff[31:24];
+wire [15:0] load_half0 = load_addr_low0[1] ? mem_rdata0_eff[31:16] : mem_rdata0_eff[15:0];
+wire [31:0] load_byte_res0 = ex_mem_signed0 ? {{24{load_byte0[7]}}, load_byte0} : {24'b0, load_byte0};
+wire [31:0] load_half_res0 = ex_mem_signed0 ? {{16{load_half0[15]}}, load_half0} : {16'b0, load_half0};
+wire [31:0] load_formatted0 =
+    (ex_mem_mem_re0 == 4'b0001) ? load_byte_res0 :
+    (ex_mem_mem_re0 == 4'b0011) ? load_half_res0 :
+                                  mem_rdata0_eff;
 
-wire [31:0] load_formatted =
-    (load_re == 4'b0001) ? load_byte_result :
-    (load_re == 4'b0011) ? load_half_result :
-                           mem_rdata_eff;
+wire [1:0]  load_addr_low1 = ex_mem_op_result1[1:0];
+wire [7:0]  load_byte1 =
+    (load_addr_low1 == 2'b00) ? mem_s1_raw_rdata[7:0]   :
+    (load_addr_low1 == 2'b01) ? mem_s1_raw_rdata[15:8]  :
+    (load_addr_low1 == 2'b10) ? mem_s1_raw_rdata[23:16] :
+                                mem_s1_raw_rdata[31:24];
+wire [15:0] load_half1 = load_addr_low1[1] ? mem_s1_raw_rdata[31:16] : mem_s1_raw_rdata[15:0];
+wire [31:0] load_byte_res1 = ex_mem_signed1 ? {{24{load_byte1[7]}}, load_byte1} : {24'b0, load_byte1};
+wire [31:0] load_half_res1 = ex_mem_signed1 ? {{16{load_half1[15]}}, load_half1} : {16'b0, load_half1};
+wire [31:0] load_formatted1 =
+    (ex_mem_mem_re1 == 4'b0001) ? load_byte_res1 :
+    (ex_mem_mem_re1 == 4'b0011) ? load_half_res1 :
+                                  mem_s1_raw_rdata;
 
 assign final_result0 = ex_mem_late_alu0    ? e2_alu_res0    :
-                       ex_mem_res_from_mem0 ? load_formatted : ex_mem_op_result0;
+                       ex_mem_res_from_mem0 ? load_formatted0 : ex_mem_op_result0;
 assign final_result1 = ex_mem_late_alu1    ? e2_alu_res1    :
-                       ex_mem_res_from_mem1 ? load_formatted : ex_mem_op_result1;
+                       ex_mem_res_from_mem1 ? load_formatted1 : ex_mem_op_result1;
 
 endmodule
