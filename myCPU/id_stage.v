@@ -780,7 +780,7 @@ wire s1_can_issue =
     !(s0_is_mem && s1_is_mem) &&
     !(is_mul0 && is_mul1) &&
     !(s0_is_br_or_pred && s1_is_br_or_pred) &&
-    !(s0_is_br_or_pred && s1_is_mem);
+    !(id_late_br0 && s1_is_mem);
 
 assign id_to_ex_valid0 = ib_valid0 && s0_ready_go && !pipeline_flush && !br_mispred_any;
 assign id_to_ex_valid1 = id_to_ex_valid0 && s1_can_issue;
