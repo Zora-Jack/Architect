@@ -36,7 +36,7 @@ always @(posedge clk) reset <= ~resetn;
 
 // Named connections carry handshakes, operands, forwarding data and redirects.
 wire        br_taken;
-wire        br_resolve;
+wire        br_resolve, br_conditional;
 wire [31:0] if_to_id_adjacent, pair_target;
 wire        pair_ok, pair_learn;
 wire        br_defer, late_resolve, late_taken, late_redirect;
@@ -295,6 +295,7 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
                         data_dmw_hit ? data_dmw_paddr : data_tlb_paddr;
 
 if_stage u_if_stage (
+    .br_conditional(br_conditional),
     .inst_adjacent(inst_adjacent),
     .if_to_id_adjacent(if_to_id_adjacent),
     .pair_target(pair_target),
@@ -338,6 +339,7 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .inst_cond_br(br_conditional),
     .ex_exception(ex_exception),
     .if_to_id_adjacent(if_to_id_adjacent),
     .pair_target(pair_target),

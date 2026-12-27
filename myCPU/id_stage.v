@@ -55,6 +55,7 @@ module id_stage(
     output wire        late_resolve,
     output wire        late_taken,
     output wire        br_resolve,
+    output wire        inst_cond_br,
     output wire        br_taken,
     output wire [31:0] br_target,
     output wire [11:0] alu_op,
@@ -172,7 +173,6 @@ wire        inst_ld_bu;
 wire        inst_ld_hu;
 wire        inst_st_b;
 wire        inst_st_h;
-wire        inst_cond_br;
 wire        inst_st;
 wire        inst_ld;
 wire        inst_alu_rr;

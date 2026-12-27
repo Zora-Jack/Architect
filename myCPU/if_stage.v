@@ -20,6 +20,7 @@ module if_stage(
     input  wire        late_taken,
     output wire        late_redirect,
     input  wire        br_resolve,
+    input  wire        br_conditional,
     input  wire        br_taken,
     input  wire [31:0] br_target,
     input  wire        pipeline_flush,
@@ -85,16 +86,24 @@ assign inst_sram_wstrb = 4'b0000;
 assign fetch_vaddr = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
-// Last taken target, indexed in parallel with address translation.
-// Only valid bits need resetting. Delay training to keep decode off RAM WE.
-(* ram_style = "distributed" *) reg [53:0] btb [0:511];
+// Keep the target on a not-taken outcome. The two-bit direction
+// counter is tagged with that same PC, so aliases start weakly not taken.
+(* ram_style = "distributed" *) reg [55:0] btb [0:511];
 reg [511:0] btb_valid;
 reg train;
 reg [31:0] train_pc, train_target;
-reg train_taken, train_pair;
-wire [53:0] lookup = btb[pc[10:2]];
-wire predict = btb_valid[pc[10:2]] && lookup[52:32] == pc[31:11]
+reg train_valid, train_pair, train_taken, train_cond;
+reg [1:0] train_state, if_state, id_state, late_state;
+wire [55:0] lookup = btb[pc[10:2]];
+wire btb_hit = btb_valid[pc[10:2]] && lookup[52:32] == pc[31:11]
                && !inst_uncached && !pre_if_fault;
+// A predicted not-taken pair still skips the second word. Keep if_pred
+// asserted so an absent/invalid second word always replays from PC+4.
+wire predict = btb_hit && (lookup[55] || lookup[53]);
+wire [31:0] next_target = lookup[55] ? lookup[31:0] : pc + 32'd8;
+wire [1:0] updated_state = !train_cond ? 2'b11 :
+    train_taken ? (train_state == 2'b11 ? 2'b11 : train_state + 2'b01)
+                : (train_state == 2'b00 ? 2'b00 : train_state - 2'b01);
 
 // The IF entry cannot be replaced while its response is buffered.
 reg if_pred, id_pred, if_pair;
@@ -113,11 +122,16 @@ reg late_pred, late_bad_target, late_paired, late_learn;
 wire [31:0] fallthrough = id_pc + (pair_ok ? 32'd8 : 32'd4);
 wire [31:0] resolved_target = pair_ok ? pair_target : br_target;
 wire predicted_taken = pair_ok ? id_target != fallthrough : id_pred;
+// pair_learn requires the preceding word in this same cache line, so
+// subtracting one word cannot borrow into the line index or tag.
+wire [1:0] key_bank = id_pc[3:2] - {1'b0, pair_learn};
+wire [31:0] update_key = {id_pc[31:4], key_bank, id_pc[1:0]};
 always @(posedge clk) begin
     if (br_defer) begin
-        late_key <= pair_learn ? id_pc - 32'd4 : id_pc;
+        late_key <= update_key;
         late_paired <= pair_ok;
         late_learn <= pair_learn;
+        late_state <= pair_learn ? 2'b01 : id_state;
         late_fallthrough <= fallthrough;
         late_target <= resolved_target;
         late_pred <= predicted_taken;
@@ -125,7 +139,10 @@ always @(posedge clk) begin
     end
 end
 assign late_redirect = late_resolve && ((late_pred != late_taken) || late_bad_target);
-wire train_late = late_redirect || (late_resolve && late_learn);
+// Share the update port. An older redirect cancels ID. Otherwise give
+// a new ID branch priority over strengthening a correct EX prediction.
+wire train_id = br_resolve && (br_conditional || br_taken || id_pred);
+wire train_late = late_resolve && (late_redirect || late_learn || !train_id);
 always @(posedge clk) begin
     if (reset) begin
         btb_valid <= 512'b0;
@@ -136,32 +153,39 @@ always @(posedge clk) begin
         if (fetch_fire) begin
             if_pred <= predict;
             if_pair <= predict && lookup[53];
-            if_target <= lookup[31:0];
+            if_target <= next_target;
+            if_state <= btb_hit ? lookup[55:54] : 2'b01;
         end
         if (id_allowin && if_to_id_valid) begin
             id_pred <= if_pred;
             id_target <= if_target;
+            id_state <= if_state;
         end
-        // One write port. Older corrections win over wrong-path ID.
-        train <= train_late || br_taken || (br_resolve && (id_pred || pair_learn));
+        train <= train_late || train_id;
         if (train_late) begin
             train_pc <= late_key;
             train_pair <= late_paired || late_learn;
-            train_taken <= late_taken || late_paired || late_learn;
-            train_target <= late_taken ? late_target : late_fallthrough;
+            train_valid <= 1'b1;
+            train_cond <= 1'b1;
+            train_state <= late_state;
+            train_taken <= late_taken;
+            train_target <= late_target;
         end else begin
-            train_pc <= pair_learn ? id_pc - 32'd4 : id_pc;
+            train_pc <= update_key;
             train_pair <= pair_learn;
-            train_taken <= br_taken || pair_learn;
-            train_target <= br_taken ? br_target : id_pc + 32'd4;
+            train_valid <= br_conditional || br_taken;
+            train_cond <= br_conditional;
+            train_state <= pair_learn ? 2'b01 : id_state;
+            train_taken <= br_taken;
+            train_target <= br_target;
         end
         if (train)
-            btb_valid[train_pc[10:2]] <= train_taken;
+            btb_valid[train_pc[10:2]] <= train_valid;
     end
 end
 always @(posedge clk)
-    if (train && train_taken)
-        btb[train_pc[10:2]] <= {train_pair, train_pc[31:11], train_target};
+    if (train && train_valid)
+        btb[train_pc[10:2]] <= {updated_state, train_pair, train_pc[31:11], train_target};
 
 // Check even non-branches (stale code or virtual aliases). A wrong
 // direction and a wrong indirect target both use the normal discard path.
@@ -194,7 +218,7 @@ always @(posedge clk) begin
         else if (mispredict)
             pc <= br_taken ? br_target : id_pc + 32'd4;
         else if (fetch_fire)
-            pc <= predict ? lookup[31:0] : pc + 32'd4;
+            pc <= predict ? next_target : pc + 32'd4;
 
         if (fetch_redirect)
             fetch_pending <= 1'b0;
