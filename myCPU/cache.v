@@ -1,4 +1,6 @@
-module cache (
+module cache #(
+    parameter DUAL_FETCH = 0
+) (
     input  wire         clk,
     input  wire         resetn,
     input  wire         valid,
@@ -13,6 +15,8 @@ module cache (
     output wire         addr_ok,
     output wire         data_ok,
     output wire [31:0]  rdata,
+    output wire         rdata2_valid,
+    output wire [31:0]  rdata2,
     output wire         rd_req,
     output wire [2:0]   rd_type,
     output wire [31:0]  rd_addr,
@@ -83,6 +87,9 @@ module cache (
     wire hit_way = hit1;
     wire [31:0] way0_word = way_data[0][32 * req_bank +: 32];
     wire [31:0] way1_word = way_data[1][32 * req_bank +: 32];
+    wire [1:0]  req_bank_p1 = req_bank + 2'd1;
+    wire [31:0] way0_word2 = way_data[0][32 * req_bank_p1 +: 32];
+    wire [31:0] way1_word2 = way_data[1][32 * req_bank_p1 +: 32];
 
     // Per-way byte-level store-to-load forwarding in parallel with tag compare:
     // Priority: current Write Buffer (younger) > snapshotted previous Write Buffer > BRAM.
@@ -139,10 +146,21 @@ module cache (
     wire accept        = valid && lookup_addr_ok;
     wire stream_accept = valid && refill_stream_ok;
 
+    wire refill_rdata2_buf  = (DUAL_FETCH != 0) && refill_buf_response && (req_bank != 2'd3) &&
+                              fill_valid[req_bank_p1];
+    wire refill_rdata2_beat = (DUAL_FETCH != 0) && refill_buf_response && (req_bank != 2'd3) &&
+                              !fill_valid[req_bank_p1] && refill_beat && (refill_bank == req_bank_p1);
+
     assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) || refill_data_fire);
     assign rdata = refill_read_response ? ret_data :
                    refill_buf_response  ? fill_buf[req_bank] :
                                           (hit_way ? way1_fwd_word : way0_fwd_word);
+    assign rdata2_valid = (DUAL_FETCH != 0) && resetn &&
+                          (((state == LOOKUP) && hit && (req_bank != 2'd3)) ||
+                           refill_rdata2_buf || refill_rdata2_beat);
+    assign rdata2       = refill_rdata2_buf  ? fill_buf[req_bank_p1] :
+                          refill_rdata2_beat ? ret_data :
+                                               (hit_way ? way1_word2 : way0_word2);
 
     // The bridge captures a whole victim at once. A bypass store has no refill.
     // Cached dirty victims are buffered in vbuf and drained after the refill completes.
@@ -188,7 +206,9 @@ module cache (
 
             for (bank = 0; bank < 4; bank = bank + 1) begin : gen_bank
                 localparam [1:0] BANK = bank;
-                wire bank_lookup = lookup_ram_read && !op && offset[3:2] == BANK;
+                wire bank_lookup_p1 = (DUAL_FETCH != 0) && (offset[3:2] != 2'd3) &&
+                                      ((offset[3:2] + 2'd1) == BANK);
+                wire bank_lookup = lookup_ram_read && !op && ((offset[3:2] == BANK) || bank_lookup_p1);
                 wire bank_replace = victim_read && miss_way == WAY;
                 wire bank_refill = refill_beat && !req_uncached && miss_way == WAY && refill_bank == BANK;
                 wire bank_store = resetn && wb_valid && wb_way == WAY && wb_bank == BANK;

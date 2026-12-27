@@ -65,6 +65,8 @@ wire [31:0] inst_sram_wdata;
 wire        inst_sram_addr_ok;
 wire        inst_sram_data_ok;
 wire [31:0] inst_sram_rdata;
+wire        inst_sram_rdata2_valid;
+wire [31:0] inst_sram_rdata2;
 // data sram interface
 wire        data_sram_req;
 wire        data_sram_wr;
@@ -92,6 +94,8 @@ mycpu_core u_mycpu_core (
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
     .inst_sram_rdata(inst_sram_rdata),
+    .inst_sram_rdata2_valid(inst_sram_rdata2_valid),
+    .inst_sram_rdata2(inst_sram_rdata2),
     .data_sram_req(data_sram_req),
     .data_sram_wr(data_sram_wr),
     .data_sram_size(data_sram_size),
@@ -114,7 +118,7 @@ wire [31:0] i_addr, d_addr, wr_addr;
 wire [127:0] wr_data;
 wire [3:0] wr_mask;
 
-cache u_icache (
+cache #(.DUAL_FETCH(1)) u_icache (
     .clk(aclk), .resetn(aresetn),
     .valid(inst_sram_req), .op(inst_sram_wr),
     .uncached(inst_uncached), .size(inst_sram_size),
@@ -122,12 +126,13 @@ cache u_icache (
     .offset(inst_sram_addr[3:0]),
     .wstrb(inst_sram_wstrb), .wdata(inst_sram_wdata),
     .addr_ok(inst_sram_addr_ok), .data_ok(inst_sram_data_ok), .rdata(inst_sram_rdata),
+    .rdata2_valid(inst_sram_rdata2_valid), .rdata2(inst_sram_rdata2),
     .rd_req(i_req), .rd_type(i_type), .rd_addr(i_addr), .rd_rdy(i_rdy),
     .ret_valid(i_valid), .ret_last(rlast), .ret_data(rdata),
     .wr_req(), .wr_type(), .wr_addr(), .wr_wstrb(), .wr_data(), .wr_rdy(1'b1)
 );
 
-cache u_dcache (
+cache #(.DUAL_FETCH(0)) u_dcache (
     .clk(aclk), .resetn(aresetn),
     .valid(data_sram_req), .op(data_sram_wr),
     .uncached(data_uncached), .size(data_sram_size),
@@ -135,6 +140,7 @@ cache u_dcache (
     .offset(data_sram_addr[3:0]),
     .wstrb(data_sram_wstrb), .wdata(data_sram_wdata),
     .addr_ok(data_sram_addr_ok), .data_ok(data_sram_data_ok), .rdata(data_sram_rdata),
+    .rdata2_valid(), .rdata2(),
     .rd_req(d_req), .rd_type(d_type), .rd_addr(d_addr), .rd_rdy(d_rdy),
     .ret_valid(d_valid), .ret_last(rlast), .ret_data(rdata),
     .wr_req(wr_req), .wr_type(wr_type), .wr_addr(wr_addr),
