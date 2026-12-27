@@ -44,6 +44,7 @@ module id_stage(
     input  wire        if_to_id_ppi,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
+    output wire        br_resolve,
     output wire        br_taken,
     output wire [31:0] br_target,
     output wire [11:0] alu_op,
@@ -575,6 +576,7 @@ assign rj_l_rd = (br_rj_value[31] ^ br_rkd_value[31])
               : rj_lu_rd;
 assign rj_ge_rd  = ~rj_l_rd;
 assign rj_geu_rd = ~rj_lu_rd;
+assign br_resolve = id_fire && !id_exception && !id_refetch;
 assign br_taken = (inst_beq && rj_eq_rd
                    || inst_bne  && !rj_eq_rd
                    || inst_blt  &&  rj_l_rd
@@ -584,7 +586,7 @@ assign br_taken = (inst_beq && rj_eq_rd
                    || inst_jirl
                    || inst_bl
                    || inst_b
-) && id_to_ex_valid && ex_allowin && !id_exception && !id_refetch;
+) && br_resolve;
 assign br_target = (inst_cond_br | inst_bl | inst_b)
                  ? (pc_reg + br_offs)
                  : (br_rj_value + jirl_offs);

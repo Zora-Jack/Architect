@@ -8,6 +8,9 @@ module if_stage(
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
+    input  wire        inst_uncached,
+    input  wire [31:0] id_pc,
+    input  wire        br_resolve,
     input  wire        br_taken,
     input  wire [31:0] br_target,
     input  wire        pipeline_flush,
@@ -73,12 +76,59 @@ assign inst_sram_wstrb = 4'b0000;
 assign fetch_vaddr = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
-assign fetch_redirect = pipeline_flush || br_taken;
+// Last taken target, indexed in parallel with address translation.
+// Only valid bits need resetting. Delay training to keep decode off RAM WE.
+(* ram_style = "distributed" *) reg [52:0] btb [0:511];
+reg [511:0] btb_valid;
+reg train;
+reg [31:0] train_pc, train_target;
+reg train_taken;
+wire [52:0] lookup = btb[pc[10:2]];
+wire predict = btb_valid[pc[10:2]] && lookup[52:32] == pc[31:11]
+               && !inst_uncached && !pre_if_fault;
+
+// The IF entry cannot be replaced while its response is buffered.
+reg if_pred, id_pred;
+reg [31:0] if_target, id_target;
+always @(posedge clk) begin
+    if (reset) begin
+        btb_valid <= 512'b0;
+        train <= 1'b0;
+        if_pred <= 1'b0;
+        id_pred <= 1'b0;
+    end else begin
+        if (fetch_fire) begin
+            if_pred <= predict;
+            if_target <= lookup[31:0];
+        end
+        if (id_allowin && if_to_id_valid) begin
+            id_pred <= if_pred;
+            id_target <= if_target;
+        end
+        train <= br_taken || (br_resolve && id_pred);
+        train_pc <= id_pc;
+        train_taken <= br_taken;
+        train_target <= br_target;
+        if (train)
+            btb_valid[train_pc[10:2]] <= train_taken;
+    end
+end
+always @(posedge clk)
+    if (train && train_taken)
+        btb[train_pc[10:2]] <= {train_pc[31:11], train_target};
+
+// Check even non-branches (stale code or virtual aliases). A wrong
+// direction and a wrong indirect target both use the normal discard path.
+wire mispredict = br_resolve && ((id_pred != br_taken) ||
+                                (id_pred && id_target != br_target));
+assign fetch_redirect = pipeline_flush || mispredict;
 assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
 assign fetch_can_issue = !reset && !stall && !fetch_redirect
-                            && !fetch_discard && fetch_allowin;
+                            && !fetch_discard && fetch_allowin
+                            // Never launch a speculative BTB read into MMIO.
+                            && !(fetch_pending && if_pred && inst_uncached);
 always @(posedge clk) begin
     if (reset) begin
         pc            <= 32'h1c000000;
@@ -93,10 +143,10 @@ always @(posedge clk) begin
     else begin
         if (pipeline_flush)
             pc <= redirect_pc;
-        else if (br_taken)
-            pc <= br_target;
+        else if (mispredict)
+            pc <= br_taken ? br_target : id_pc + 32'd4;
         else if (fetch_fire)
-            pc <= pc + 32'd4;
+            pc <= predict ? lookup[31:0] : pc + 32'd4;
 
         if (fetch_redirect)
             fetch_pending <= 1'b0;
