@@ -31,7 +31,8 @@ module if_stage(
     output wire [31:0] if_to_id_pc,
     output wire [31:0] if_to_id_inst,
     output wire        if_to_id_pred_taken,
-    output wire [31:0] if_to_id_pred_target
+    output wire [31:0] if_to_id_pred_target,
+    output wire        bpu_pred_fire
 );
 
 reg [31:0] pc;
@@ -81,6 +82,7 @@ assign inst_sram_wstrb = 4'b0000;
 assign fetch_vaddr = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
+assign bpu_pred_fire   = fetch_fire && !pre_if_fault;
 assign fetch_redirect = pipeline_flush || ex_br_mispred;
 assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 

@@ -36,10 +36,12 @@ always @(posedge clk) reset <= ~resetn;
 // Named connections carry handshakes, operands, forwarding data and redirects.
 wire        pred_taken;
 wire [31:0] pred_target;
+wire        bpu_pred_fire;
 wire        if_to_id_pred_taken;
 wire [31:0] if_to_id_pred_target;
 wire [5:0]  id_br_type;
 wire        id_br_uncond;
+wire [1:0]  id_br_btype;
 wire [31:0] id_br_base;
 wire [31:0] id_br_offs;
 wire        id_pred_taken;
@@ -50,7 +52,7 @@ wire        bpu_upd_valid;
 wire [31:0] bpu_upd_pc;
 wire        bpu_upd_is_br;
 wire        bpu_upd_is_cond;
-wire        bpu_upd_is_uncond;
+wire [1:0]  bpu_upd_btype;
 wire        bpu_upd_taken;
 wire [31:0] bpu_upd_target;
 wire        bpu_upd_pred_taken;
@@ -311,13 +313,15 @@ bpu u_bpu (
     .clk           (clk               ),
     .reset         (reset             ),
     .pred_pc       (fetch_vaddr       ),
+    .pred_fire     (bpu_pred_fire     ),
+    .recover_flush (fetch_redirect    ),
     .pred_taken    (pred_taken        ),
     .pred_target   (pred_target       ),
     .upd_valid     (bpu_upd_valid     ),
     .upd_pc        (bpu_upd_pc        ),
     .upd_is_br     (bpu_upd_is_br     ),
     .upd_is_cond   (bpu_upd_is_cond   ),
-    .upd_is_uncond (bpu_upd_is_uncond ),
+    .upd_btype     (bpu_upd_btype     ),
     .upd_taken     (bpu_upd_taken     ),
     .upd_target    (bpu_upd_target    ),
     .upd_pred_taken(bpu_upd_pred_taken)
@@ -355,7 +359,8 @@ if_stage u_if_stage (
     .if_to_id_pc(if_to_id_pc),
     .if_to_id_inst(if_to_id_inst),
     .if_to_id_pred_taken(if_to_id_pred_taken),
-    .if_to_id_pred_target(if_to_id_pred_target)
+    .if_to_id_pred_target(if_to_id_pred_target),
+    .bpu_pred_fire(bpu_pred_fire)
 );
 
 id_stage u_id_stage (
@@ -408,6 +413,7 @@ id_stage u_id_stage (
     .ex_br_mispred(ex_br_mispred),
     .id_br_type(id_br_type),
     .id_br_uncond(id_br_uncond),
+    .id_br_btype(id_br_btype),
     .id_br_base(id_br_base),
     .id_br_offs(id_br_offs),
     .id_pred_taken(id_pred_taken),
@@ -511,6 +517,7 @@ ex_stage u_ex_stage (
     .pc_reg(pc_reg),
     .id_br_type(id_br_type),
     .id_br_uncond(id_br_uncond),
+    .id_br_btype(id_br_btype),
     .id_br_base(id_br_base),
     .id_br_offs(id_br_offs),
     .id_pred_taken(id_pred_taken),
@@ -562,7 +569,7 @@ ex_stage u_ex_stage (
     .bpu_upd_pc(bpu_upd_pc),
     .bpu_upd_is_br(bpu_upd_is_br),
     .bpu_upd_is_cond(bpu_upd_is_cond),
-    .bpu_upd_is_uncond(bpu_upd_is_uncond),
+    .bpu_upd_btype(bpu_upd_btype),
     .bpu_upd_taken(bpu_upd_taken),
     .bpu_upd_target(bpu_upd_target),
     .bpu_upd_pred_taken(bpu_upd_pred_taken)

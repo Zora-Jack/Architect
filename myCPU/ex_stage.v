@@ -41,6 +41,7 @@ module ex_stage(
     input  wire [31:0] pc_reg,
     input  wire [5:0]  id_br_type,
     input  wire        id_br_uncond,
+    input  wire [1:0]  id_br_btype,
     input  wire [31:0] id_br_base,
     input  wire [31:0] id_br_offs,
     input  wire        id_pred_taken,
@@ -106,7 +107,7 @@ module ex_stage(
     output wire [31:0] bpu_upd_pc,
     output wire       bpu_upd_is_br,
     output wire       bpu_upd_is_cond,
-    output wire       bpu_upd_is_uncond,
+    output wire [1:0] bpu_upd_btype,
     output wire       bpu_upd_taken,
     output wire [31:0] bpu_upd_target,
     output wire       bpu_upd_pred_taken
@@ -140,6 +141,7 @@ reg        id_ex_is_counter;
 reg [31:0] id_ex_counter_value;
 reg [5:0]  id_ex_br_type;
 reg        id_ex_br_uncond;
+reg [1:0]  id_ex_br_btype;
 reg [31:0] id_ex_br_base;
 reg [31:0] id_ex_br_offs;
 reg        id_ex_pred_taken;
@@ -190,6 +192,7 @@ always @(posedge clk) begin
         id_ex_pc <= pc_reg;
         id_ex_br_type <= id_br_type;
         id_ex_br_uncond <= id_br_uncond;
+        id_ex_br_btype <= id_br_btype;
         id_ex_br_base <= id_br_base;
         id_ex_br_offs <= id_br_offs;
         id_ex_pred_taken <= id_pred_taken;
@@ -357,7 +360,7 @@ assign bpu_upd_valid      = ex_commit_ok && (ex_is_br || id_ex_pred_taken);
 assign bpu_upd_pc         = id_ex_pc;
 assign bpu_upd_is_br      = ex_is_br;
 assign bpu_upd_is_cond    = ex_is_cond_br;
-assign bpu_upd_is_uncond  = id_ex_br_uncond;
+assign bpu_upd_btype      = id_ex_br_btype;
 assign bpu_upd_taken      = ex_actual_taken;
 assign bpu_upd_target     = ex_actual_target;
 assign bpu_upd_pred_taken = id_ex_pred_taken;

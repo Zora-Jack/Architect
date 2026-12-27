@@ -49,6 +49,7 @@ module id_stage(
     input  wire        ex_br_mispred,
     output wire [5:0]  id_br_type,
     output wire        id_br_uncond,
+    output wire [1:0]  id_br_btype,
     output wire [31:0] id_br_base,
     output wire [31:0] id_br_offs,
     output reg         id_pred_taken,
@@ -550,8 +551,13 @@ assign rkd_value =
   | ({32{rkd_sel_wb}}     & wb_result)
   | ({32{rkd_sel_rf}}     & rf_rdata2);
 
+wire inst_br_call = inst_bl || (inst_jirl && (rd == 5'd1));
+wire inst_br_ret  = inst_jirl && (rd == 5'd0) && (rj == 5'd1) && (i16 == 16'd0);
 assign id_br_type   = {inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
 assign id_br_uncond = inst_b | inst_bl | inst_jirl;
+assign id_br_btype  = inst_br_ret  ? 2'b11 :
+                      inst_br_call ? 2'b10 :
+                      (inst_b || inst_jirl) ? 2'b01 : 2'b00;
 assign id_br_base   = inst_jirl ? rj_value : pc_reg;
 assign id_br_offs   = inst_jirl ? jirl_offs : br_offs;
 
