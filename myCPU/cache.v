@@ -1,4 +1,6 @@
-module cache (
+module cache #(
+    parameter SPLIT_PORTS = 1
+) (
     input  wire         clk,
     input  wire         resetn,
     input  wire         valid,
@@ -78,9 +80,9 @@ module cache (
                         (victim_in_write_buffer ||
                          (replace_way ? dirty1[req_index] : dirty0[req_index]));
 
-    // Only a physical single-port write blocks a read. A store still in
-    // LOOKUP will be in the Write Buffer when the following load hits.
-    wire write_conflict = !op && wb_valid && wb_bank == offset[3:2];
+    // Independent read and write ports allow even a busy bank to accept
+    // a load. The single-port configuration is retained for the ICache.
+    wire write_conflict = !SPLIT_PORTS && !op && wb_valid && wb_bank == offset[3:2];
     wire lookup_slot = resetn && (state == IDLE || state == LOOKUP) && !write_conflict;
     wire lookup_ram_read = valid && lookup_slot && !uncached;
     assign addr_ok = lookup_slot && (state == IDLE || hit);
@@ -156,11 +158,21 @@ module cache (
                 wire [3:0] bank_we = bank_store ? wb_wstrb :
                                      (bank_refill ? 4'b1111 : 4'b0000);
                 wire [31:0] bank_input = bank_store ? wb_wdata : refill_word;
-                cache_data_bank_ram u_bank (
-                    .clka(clk), .ena(bank_lookup || bank_replace || bank_refill || bank_store),
-                    .wea(bank_we), .addra(bank_addr), .dina(bank_input),
-                    .douta(way_data[way][32 * bank +: 32])
-                );
+                if (SPLIT_PORTS) begin : gen_split
+                    cache_rw_bank u_bank (
+                        .clk(clk), .read_en(bank_lookup || bank_replace),
+                        .read_addr(bank_replace ? req_index : index),
+                        .write_addr(bank_store ? wb_index : req_index),
+                        .write_mask(bank_we), .write_data(bank_input),
+                        .read_data(way_data[way][32 * bank +: 32])
+                    );
+                end else begin : gen_single
+                    cache_data_bank_ram u_bank (
+                        .clka(clk), .ena(bank_lookup || bank_replace || bank_refill || bank_store),
+                        .wea(bank_we), .addra(bank_addr), .dina(bank_input),
+                        .douta(way_data[way][32 * bank +: 32])
+                    );
+                end
             end
         end
     endgenerate
@@ -276,6 +288,39 @@ module cache (
             endcase
         end
     end
+endmodule
+
+// One synchronous read and one byte-enabled write per cycle. Never read
+// a lane that is being overwritten at the same address: return the new
+// byte explicitly, independent of the FPGA RAM collision mode. The newer
+// store still in the Write Buffer takes priority over this bank output.
+module cache_rw_bank(
+    input wire clk, read_en,
+    input wire [7:0] read_addr, write_addr,
+    input wire [3:0] write_mask,
+    input wire [31:0] write_data,
+    output wire [31:0] read_data
+);
+    genvar b;
+    generate
+        for (b = 0; b < 4; b = b + 1) begin : gen_byte
+            (* ram_style = "block" *) reg [7:0] mem [0:255];
+            reg [7:0] ram_q, bypass_q;
+            reg select_bypass;
+            wire collision = write_mask[b] && read_addr == write_addr;
+            always @(posedge clk) begin
+                if (write_mask[b])
+                    mem[write_addr] <= write_data[8*b +: 8];
+                if (read_en && !collision)
+                    ram_q <= mem[read_addr];
+                if (read_en) begin
+                    select_bypass <= collision;
+                    bypass_q <= write_data[8*b +: 8];
+                end
+            end
+            assign read_data[8*b +: 8] = select_bypass ? bypass_q : ram_q;
+        end
+    endgenerate
 endmodule
 
 // Single-port synchronous RAMs inferred from RTL, with one cycle read latency.

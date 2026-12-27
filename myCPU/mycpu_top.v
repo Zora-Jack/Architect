@@ -114,7 +114,7 @@ wire [31:0] i_addr, d_addr, wr_addr;
 wire [127:0] wr_data;
 wire [3:0] wr_mask;
 
-cache u_icache (
+cache #(.SPLIT_PORTS(0)) u_icache (
     .clk(aclk), .resetn(aresetn),
     .valid(inst_sram_req), .op(inst_sram_wr),
     .uncached(inst_uncached), .size(inst_sram_size),
