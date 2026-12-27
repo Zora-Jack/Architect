@@ -78,11 +78,9 @@ module cache (
                         (victim_in_write_buffer ||
                          (replace_way ? dirty1[req_index] : dirty0[req_index]));
 
-    // Assume a pending LOOKUP store hits when deciding whether to read RAM.
-    // Only formal acceptance depends on the old Tag comparison.
-    wire write_conflict = !op &&
-        ((state == LOOKUP && req_op && req_bank == offset[3:2]) ||
-         (wb_valid && wb_bank == offset[3:2]));
+    // Only a physical single-port write blocks a read. A store still in
+    // LOOKUP will be in the Write Buffer when the following load hits.
+    wire write_conflict = !op && wb_valid && wb_bank == offset[3:2];
     wire lookup_slot = resetn && (state == IDLE || state == LOOKUP) && !write_conflict;
     wire lookup_ram_read = valid && lookup_slot && !uncached;
     assign addr_ok = lookup_slot && (state == IDLE || hit);
@@ -97,7 +95,20 @@ module cache (
 
     assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) ||
                                refill_read_response);
-    assign rdata = refill_read_response ? ret_data : (hit_way ? way1_word : way0_word);
+    // A hit in the same way and set names the same physical line: no
+    // replacement can intervene between these consecutive LOOKUPs.
+    wire forward_store = wb_valid && wb_index == req_index &&
+                         wb_bank == req_bank && wb_way == hit_way;
+    wire [31:0] hit_word = hit_way ? way1_word : way0_word;
+    wire [31:0] merged_word;
+    genvar lane;
+    generate
+        for (lane = 0; lane < 4; lane = lane + 1) begin : gen_store_forward
+            assign merged_word[8*lane +: 8] = forward_store && wb_wstrb[lane] ?
+                wb_wdata[8*lane +: 8] : hit_word[8*lane +: 8];
+        end
+    endgenerate
+    assign rdata = refill_read_response ? ret_data : merged_word;
 
     // The bridge captures a whole victim at once. A bypass store has no refill.
     wire [31:0] req_addr = {req_tag, req_index, req_bank, req_low};
