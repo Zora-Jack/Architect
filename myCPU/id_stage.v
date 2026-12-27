@@ -762,7 +762,7 @@ wire       s1_rkd_hard_eff = s1_rkd_from_s0 ? !s0_e1_ready_prod : s1_rkd_hard;
 wire s1_need_late       = (s1_rj_eff_tag != 2'b00) || (s1_rkd_eff_tag != 2'b00);
 assign id_late_alu1     = s1_can_late_alu && s1_need_late;
 wire   s1_late_br_dep   = s1_is_br && s1_need_late;
-assign id_late_br1      = s1_late_br_dep || (s1_is_br_or_pred && force_late_br);
+assign id_late_br1      = s1_late_br_dep || (s1_is_br_or_pred && (force_late_br || s0_is_mem));
 assign id_late_st_data1 = s1_is_st && (s1_rj_eff_tag == 2'b00) && (s1_rkd_eff_tag != 2'b00);
 
 wire s1_late_ok = !s1_rj_hard_eff && !s1_rkd_hard_eff &&

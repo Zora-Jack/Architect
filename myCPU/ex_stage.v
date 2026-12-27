@@ -282,6 +282,7 @@ wire [31:0] div_remainder;
 reg        div_sent;
 reg        div_result_valid;
 reg [31:0] div_result_buf;
+reg        ex_bpu_updated;
 
 wire ex_flush = pipeline_flush || mem_br_mispred;
 assign id_ex_has_late_br = (id_ex_valid0 && id_ex_late_br0) || (id_ex_valid1 && id_ex_late_br1);
@@ -537,13 +538,19 @@ assign ex_invtlb_op    = id_ex_invtlb_op0;
 assign ex_invtlb_valid = id_ex_invtlb0 && ex_to_mem_valid0 && mem_allowin && !reset &&
                          !ex_exception0 && !id_ex_refetch0 && !mem_redirect_pending;
 
-wire br_commit_ok = id_ex_valid0 && (s0_e1_br || s1_e1_br) && ex_ready_go && mem_allowin &&
-                    !ex_flush && !mem_redirect_pending &&
-                    !ex_exception0 && !id_ex_refetch0;
+// Decouple E1 branch redirect & BPU update from LSU/TLB/DCache timing: whenever s0_e1_br || s1_e1_br,
+// s0_is_mem is guaranteed 0 (id_late_br1 forces s1 branches behind s0 memory ops to E2),
+// and if s0_e1_br mispredicts it kills any speculative s1 memory op so ex_ready_go holds.
+// When s0_e1_br predicts correctly while paired s1 memory stalls, ex_bpu_updated prevents double updates.
+wire ex_br_mispred_ok = id_ex_valid0 && (s0_e1_br || s1_e1_br) && mem_allowin &&
+                        !ex_flush && !mem_redirect_pending &&
+                        !id_ex_exception0 && !id_ex_refetch0 &&
+                        !tlbsrch_wait && !div_wait && !ex_counter_wait;
 
-assign ex_br_mispred      = br_commit_ok && ex_mispred_raw;
+wire bpu_upd_fire         = ex_br_mispred_ok && !ex_bpu_updated;
+assign ex_br_mispred      = ex_br_mispred_ok && ex_mispred_raw;
 assign ex_br_redirect_pc  = ex_actual_target;
-assign bpu_upd_valid      = br_commit_ok && (ex_is_br || br_pred_tkn);
+assign bpu_upd_valid      = bpu_upd_fire && (ex_is_br || br_pred_tkn);
 assign bpu_upd_pc         = br_pc_sel;
 assign bpu_upd_is_br      = ex_is_br;
 assign bpu_upd_is_cond    = ex_is_cond_br;
@@ -711,12 +718,16 @@ always @(posedge clk) begin
         div_sent         <= 1'b0;
         div_result_valid <= 1'b0;
         div_result_buf   <= 32'b0;
+        ex_bpu_updated   <= 1'b0;
     end else if (ex_allowin) begin
         div_sent         <= 1'b0;
         div_result_valid <= 1'b0;
+        ex_bpu_updated   <= 1'b0;
     end else begin
         if (div_start)
             div_sent <= 1'b1;
+        if (bpu_upd_fire)
+            ex_bpu_updated <= 1'b1;
         if (id_ex_valid0 && id_ex_is_div0 && div_done && !div_result_valid) begin
             div_result_valid <= 1'b1;
             div_result_buf   <= div_want_rem ? div_remainder : div_quotient;

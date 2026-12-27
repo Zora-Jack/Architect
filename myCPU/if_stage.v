@@ -100,8 +100,9 @@ assign fetch_redirect = pipeline_flush || ex_br_mispred;
 wire       fetch_done         = fetch_pending && !fetch_discard && (fetch_fault || inst_sram_data_ok);
 wire [2:0] eff_rdata_cnt      = fetch_fault ? 3'd1 : inst_sram_rdata_cnt;
 wire       fetch_partial_miss = fetch_done && !fetch_fault && (eff_rdata_cnt < fetch_cnt);
-wire [2:0] push_cnt           = (!fetch_done || fetch_redirect) ? 3'd0 :
+wire [2:0] push_cnt_raw       = !fetch_done ? 3'd0 :
                                 (eff_rdata_cnt < fetch_cnt) ? eff_rdata_cnt : fetch_cnt;
+wire [2:0] push_cnt           = fetch_redirect ? 3'd0 : push_cnt_raw;
 
 // Overflow-free registered 16-entry IB backpressure (0 combinational feedback from ID/EX/MEM):
 // - If fetch_pending (and fetch_done), <=4 land this cycle + <=4 next cycle => ib_count <= 8.
@@ -219,45 +220,46 @@ always @(posedge clk) begin
         else if (fetch_redirect && fetch_pending && !fetch_fault)
             fetch_discard <= 1'b1;
 
-        // 16-entry Instruction Buffer FIFO update (up to 4 pushes, up to 2 pops)
+        // 16-entry Instruction Buffer FIFO update (up to 4 pushes, up to 2 pops).
+        // Keep fetch_redirect off the 2226-FF payload array CEs (only reset pointers/count).
+        if (push_cnt_raw >= 3'd1) begin
+            ib_pc[ib_tail]          <= fetch_pc;
+            ib_inst[ib_tail]        <= fetch_fault ? 32'b0 : inst_sram_rdata;
+            ib_pred_taken[ib_tail]  <= fetch_pred_taken[0];
+            ib_pred_target[ib_tail] <= fetch_pred_target[0];
+            ib_pred_meta[ib_tail]   <= fetch_pred_meta[0];
+            ib_fault[ib_tail]       <= {fetch_ppi, fetch_pif, fetch_tlbr, fetch_adef};
+        end
+        if (push_cnt_raw >= 3'd2) begin
+            ib_pc[tail_p1]          <= fetch_pc + 32'd4;
+            ib_inst[tail_p1]        <= inst_sram_rdata2;
+            ib_pred_taken[tail_p1]  <= fetch_pred_taken[1];
+            ib_pred_target[tail_p1] <= fetch_pred_target[1];
+            ib_pred_meta[tail_p1]   <= fetch_pred_meta[1];
+            ib_fault[tail_p1]       <= 4'b0;
+        end
+        if (push_cnt_raw >= 3'd3) begin
+            ib_pc[tail_p2]          <= fetch_pc + 32'd8;
+            ib_inst[tail_p2]        <= inst_sram_rdata3;
+            ib_pred_taken[tail_p2]  <= fetch_pred_taken[2];
+            ib_pred_target[tail_p2] <= fetch_pred_target[2];
+            ib_pred_meta[tail_p2]   <= fetch_pred_meta[2];
+            ib_fault[tail_p2]       <= 4'b0;
+        end
+        if (push_cnt_raw >= 3'd4) begin
+            ib_pc[tail_p3]          <= fetch_pc + 32'd12;
+            ib_inst[tail_p3]        <= inst_sram_rdata4;
+            ib_pred_taken[tail_p3]  <= fetch_pred_taken[3];
+            ib_pred_target[tail_p3] <= fetch_pred_target[3];
+            ib_pred_meta[tail_p3]   <= fetch_pred_meta[3];
+            ib_fault[tail_p3]       <= 4'b0;
+        end
+
         if (fetch_redirect) begin
             ib_head  <= 4'd0;
             ib_tail  <= 4'd0;
             ib_count <= 5'd0;
         end else begin
-            if (push_cnt >= 3'd1) begin
-                ib_pc[ib_tail]          <= fetch_pc;
-                ib_inst[ib_tail]        <= fetch_fault ? 32'b0 : inst_sram_rdata;
-                ib_pred_taken[ib_tail]  <= fetch_pred_taken[0];
-                ib_pred_target[ib_tail] <= fetch_pred_target[0];
-                ib_pred_meta[ib_tail]   <= fetch_pred_meta[0];
-                ib_fault[ib_tail]       <= {fetch_ppi, fetch_pif, fetch_tlbr, fetch_adef};
-            end
-            if (push_cnt >= 3'd2) begin
-                ib_pc[tail_p1]          <= fetch_pc + 32'd4;
-                ib_inst[tail_p1]        <= inst_sram_rdata2;
-                ib_pred_taken[tail_p1]  <= fetch_pred_taken[1];
-                ib_pred_target[tail_p1] <= fetch_pred_target[1];
-                ib_pred_meta[tail_p1]   <= fetch_pred_meta[1];
-                ib_fault[tail_p1]       <= 4'b0;
-            end
-            if (push_cnt >= 3'd3) begin
-                ib_pc[tail_p2]          <= fetch_pc + 32'd8;
-                ib_inst[tail_p2]        <= inst_sram_rdata3;
-                ib_pred_taken[tail_p2]  <= fetch_pred_taken[2];
-                ib_pred_target[tail_p2] <= fetch_pred_target[2];
-                ib_pred_meta[tail_p2]   <= fetch_pred_meta[2];
-                ib_fault[tail_p2]       <= 4'b0;
-            end
-            if (push_cnt >= 3'd4) begin
-                ib_pc[tail_p3]          <= fetch_pc + 32'd12;
-                ib_inst[tail_p3]        <= inst_sram_rdata4;
-                ib_pred_taken[tail_p3]  <= fetch_pred_taken[3];
-                ib_pred_target[tail_p3] <= fetch_pred_target[3];
-                ib_pred_meta[tail_p3]   <= fetch_pred_meta[3];
-                ib_fault[tail_p3]       <= 4'b0;
-            end
-
             ib_head  <= ib_head  + {2'b0, id_pop_cnt};
             ib_tail  <= ib_tail  + {1'b0, push_cnt};
             ib_count <= ib_count + {2'b0, push_cnt} - {3'b0, id_pop_cnt};
