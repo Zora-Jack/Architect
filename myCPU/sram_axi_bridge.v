@@ -72,15 +72,23 @@ assign wr_rdy = aresetn && state == IDLE;
 assign d_rdy = wr_rdy && !wr_req;
 assign i_rdy = d_rdy && !d_req;
 
-assign arid = {3'b0, data_owner};
-assign araddr = addr_q;
-assign arlen = type_q[2] ? 8'd3 : 8'd0;
-assign arsize = type_q[2] ? 3'd2 : type_q;
+// Zero-bubble AR issue: drive AR directly from IDLE when no write is requested;
+// hold latched AR fields in AR state if arready is low.
+wire        idle_rd_fire = (state == IDLE) && aresetn && !wr_req && (d_req || i_req);
+wire        use_ar_reg   = (state == AR);
+wire        ar_owner     = use_ar_reg ? data_owner : d_req;
+wire [31:0] ar_addr_mux  = use_ar_reg ? addr_q : (d_req ? d_addr : i_addr);
+wire [2:0]  ar_type_mux  = use_ar_reg ? type_q : (d_req ? d_type : i_type);
+
+assign arid    = {3'b0, ar_owner};
+assign araddr  = ar_addr_mux;
+assign arlen   = ar_type_mux[2] ? 8'd3 : 8'd0;
+assign arsize  = ar_type_mux[2] ? 3'd2 : ar_type_mux;
 assign arburst = 2'b01;
-assign arlock = 0;
+assign arlock  = 0;
 assign arcache = 0;
-assign arprot = 0;
-assign arvalid = state == AR;
+assign arprot  = 0;
+assign arvalid = use_ar_reg || idle_rd_fire;
 assign rready = state == R;
 assign i_valid = rready && rvalid && !data_owner;
 assign d_valid = rready && rvalid && data_owner;
@@ -128,7 +136,7 @@ always @(posedge aclk) begin
                 data_owner <= d_req;
                 addr_q <= d_req ? d_addr : i_addr;
                 type_q <= d_req ? d_type : i_type;
-                state <= AR;
+                state <= arready ? R : AR;
             end
             AR: if (arready) state <= R;
             R: if (rvalid && rlast) state <= IDLE;

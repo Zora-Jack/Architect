@@ -60,6 +60,9 @@ module cache (
     reg [19:0]  victim_tag;
     reg         writeback_pending;
     reg [1:0]   refill_bank;
+    reg         refill_resp_sent;
+    reg [3:0]   fill_valid;
+    reg [31:0]  fill_buf [0:3];
 
     // Snapshot of a Write-Buffer entry writing BRAM on the same edge as a new lookup read.
     reg         fwd_old_valid;
@@ -109,19 +112,32 @@ module cache (
     // Simple Dual-Port data banks + store-to-load forwarding eliminate hit-write bank stalls.
     wire lookup_slot = resetn && (state == IDLE || state == LOOKUP);
     wire lookup_ram_read = valid && lookup_slot && !uncached;
-    assign addr_ok = lookup_slot && (state == IDLE || hit);
-    wire accept = valid && addr_ok;
+    wire lookup_addr_ok = lookup_slot && (state == IDLE || hit);
     wire store_hit = resetn && state == LOOKUP && req_op && hit;
 
     wire init_write = resetn && state == INIT;
     wire victim_read = resetn && state == MISS && writeback_pending && !req_uncached;
     wire refill_beat = resetn && state == REFILL && ret_valid;
     wire refill_done = refill_beat && ret_last;
-    wire refill_read_response = refill_beat && !req_op && (req_uncached || refill_bank == req_bank);
+    wire refill_read_response = refill_beat && !req_op && !refill_resp_sent &&
+                                (req_uncached || refill_bank == req_bank);
+    wire refill_buf_response  = resetn && state == REFILL && !req_uncached && !req_op &&
+                                !refill_resp_sent && fill_valid[req_bank];
+    wire refill_data_fire     = refill_read_response || refill_buf_response;
 
-    assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) ||
-                               refill_read_response);
-    assign rdata = refill_read_response ? ret_data : (hit_way ? way1_fwd_word : way0_fwd_word);
+    // Hit-under-refill streaming: accept same-line reads during REFILL once prior word is served.
+    wire refill_same_line = !op && !uncached && (tag == req_tag) && (index == req_index);
+    wire refill_stream_ok = resetn && (state == REFILL) && !req_uncached && !req_op &&
+                            !refill_done && (refill_resp_sent || refill_data_fire) &&
+                            refill_same_line;
+    assign addr_ok = lookup_addr_ok || refill_stream_ok;
+    wire accept        = valid && lookup_addr_ok;
+    wire stream_accept = valid && refill_stream_ok;
+
+    assign data_ok = resetn && ((state == LOOKUP && (hit || req_op)) || refill_data_fire);
+    assign rdata = refill_read_response ? ret_data :
+                   refill_buf_response  ? fill_buf[req_bank] :
+                                          (hit_way ? way1_fwd_word : way0_fwd_word);
 
     // The bridge captures a whole victim at once. A bypass store has no refill.
     wire [31:0] req_addr = {req_tag, req_index, req_bank, req_low};
@@ -192,6 +208,10 @@ module cache (
             req_bank  <= offset[3:2];
             req_wstrb <= wstrb;
             req_wdata <= wdata;
+        end else if (stream_accept) begin
+            req_size  <= size;
+            req_low   <= offset[1:0];
+            req_bank  <= offset[3:2];
         end
     end
 
@@ -254,6 +274,8 @@ module cache (
             init_index        <= 8'b0;
             writeback_pending <= 1'b0;
             refill_bank       <= 2'b0;
+            refill_resp_sent  <= 1'b0;
+            fill_valid        <= 4'b0;
         end else begin
             case (state)
                 INIT: begin
@@ -276,7 +298,8 @@ module cache (
                         miss_way          <= replace_way;
                         victim_tag        <= tagv[replace_way][20:1];
                         writeback_pending <= req_uncached ? req_op : victim_dirty;
-                        state             <= MISS;
+                        // Skip MISS state when no BRAM victim read is needed.
+                        state             <= (!req_uncached && victim_dirty) ? MISS : REPLACE;
                     end
                 end
 
@@ -290,14 +313,25 @@ module cache (
                         if (req_uncached)
                             state <= IDLE;
                     end else if (rd_req && rd_rdy) begin
-                        refill_bank <= 2'b0;
-                        state       <= REFILL;
+                        refill_bank      <= 2'b0;
+                        refill_resp_sent <= req_op;
+                        fill_valid       <= 4'b0;
+                        state            <= REFILL;
                     end
                 end
 
                 REFILL: begin
-                    if (refill_beat)
+                    if (refill_beat) begin
                         refill_bank <= refill_bank + 2'd1;
+                        if (!req_uncached) begin
+                            fill_valid[refill_bank] <= 1'b1;
+                            fill_buf[refill_bank]   <= refill_word;
+                        end
+                    end
+                    if (stream_accept)
+                        refill_resp_sent <= 1'b0;
+                    else if (refill_data_fire)
+                        refill_resp_sent <= 1'b1;
                     if (refill_done)
                         state <= IDLE;
                 end
