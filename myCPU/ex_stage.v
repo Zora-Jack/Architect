@@ -421,11 +421,12 @@ wire [31:0] ex_taken_target  = br_base_sel + br_offs_sel;
 wire [31:0] ex_fallthrough   = br_pc_sel + 32'd4;
 wire [31:0] ex_actual_target = ex_actual_taken ? ex_taken_target : ex_fallthrough;
 wire ex_mispred_dir  = (ex_actual_taken != br_pred_tkn);
-wire ex_mispred_tgt  = ex_actual_taken && (ex_actual_target != br_pred_tgt);
+wire ex_mispred_tgt  = ex_actual_taken && (ex_taken_target != br_pred_tgt);
 wire ex_mispred_raw  = ex_mispred_dir || ex_mispred_tgt;
 
 // Gate speculative Slot-1 memory operations if older Slot-0 E1 branch mispredicts.
-wire s0_br_mispred_gate = s0_e1_br && !id_ex_exception0 && !id_ex_refetch0 && ex_mispred_raw;
+// Guard with !s0_is_mem so synthesis never threads branch mispred into dual_mem_eff/data_sram_req1.
+wire s0_br_mispred_gate = s0_e1_br && !s0_is_mem && !id_ex_exception0 && !id_ex_refetch0 && ex_mispred_raw;
 wire s1_mem_killed      = s1_is_mem && s0_br_mispred_gate;
 
 // --- Dual LSU exception & request generation ---

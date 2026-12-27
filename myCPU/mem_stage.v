@@ -358,7 +358,7 @@ wire [31:0] e2_taken_target  = e2_br_base + e2_br_offs;
 wire [31:0] e2_fallthrough   = e2_br_pc + 32'd4;
 wire [31:0] e2_actual_target = e2_actual_taken ? e2_taken_target : e2_fallthrough;
 wire e2_mispred_raw  = (e2_actual_taken != e2_pred_tkn) ||
-                       (e2_actual_taken && (e2_actual_target != e2_pred_tgt));
+                       (e2_actual_taken && (e2_taken_target != e2_pred_tgt));
 
 assign mem_ready_go = !ex_mem_mem_req || mem_data_arrived || data_sram_data_ok;
 assign mem_allowin  = !ex_mem_valid0 || (mem_ready_go && wb_allowin);

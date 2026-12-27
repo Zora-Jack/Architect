@@ -227,13 +227,8 @@ module cache #(
                                 !refill_resp_sent && fill_valid[req_bank];
     wire refill_data_fire     = refill_read_response || refill_buf_response;
 
-    // Hit-under-refill streaming on ICache (DUAL_MEM == 0). Disabled on dual-port DCache so
-    // data_sram_addr_ok depends solely on registered state and tag-hit (breaks EX->TLB->addr_ok path).
-    wire refill_same_line = !op && !uncached && (tag == req_tag) && (index == req_index);
-    wire refill_stream_ok = (DUAL_MEM == 0) && resetn && (state == REFILL) && !req_uncached && !req_op &&
-                            !refill_done && (refill_resp_sent || refill_data_fire) &&
-                            ((DUAL_FETCH == 0) || (refill_bank <= 2'd1)) &&
-                            refill_same_line;
+    // Keep addr_ok strictly dependent on registered state and tag-hit (no TLB->tag->addr_ok path).
+    wire refill_stream_ok = 1'b0;
     assign addr_ok = lookup_addr_ok || refill_stream_ok;
     wire accept        = valid && lookup_addr_ok;
     wire p1_accept     = (DUAL_MEM != 0) && p1_valid && accept;
