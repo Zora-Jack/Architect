@@ -179,7 +179,7 @@ reg [32:0] id_ex_div_src2_0;
 reg [3:0]  id_ex_mem_we0;
 reg [31:0] id_ex_rkd_value0;
 reg        id_ex_is_counter0;
-reg [31:0] id_ex_counter_value0;
+reg        id_ex_rdcntvh_w0;
 reg [5:0]  id_ex_br_type0;
 reg        id_ex_br_uncond0;
 reg [2:0]  id_ex_br_btype0;
@@ -232,7 +232,7 @@ always @(posedge clk) begin
         id_ex_exception0     <= id_exception0;
         id_ex_ecode0         <= id_ecode0;
         id_ex_is_counter0    <= inst_counter0;
-        id_ex_counter_value0 <= inst_rdcntvh_w0 ? stable_counter[63:32] : stable_counter[31:0];
+        id_ex_rdcntvh_w0     <= inst_rdcntvh_w0;
         id_ex_is_csr0        <= inst_csr0 || inst_rdcntid0;
         id_ex_csr_we0        <= id_csr_we0;
         id_ex_csr_num0       <= id_csr_num0;
@@ -383,7 +383,8 @@ assign div_wait = id_ex_valid0 && id_ex_is_div0 && !div_done && !div_result_vali
 wire [31:0] div_result = div_result_valid ? div_result_buf :
                          (div_want_rem ? div_remainder : div_quotient);
 
-assign op_result0 = id_ex_is_counter0 ? id_ex_counter_value0 :
+wire [31:0] ex_counter_value = id_ex_rdcntvh_w0 ? stable_counter[63:32] : stable_counter[31:0];
+assign op_result0 = id_ex_is_counter0 ? ex_counter_value :
                     id_ex_is_mul0     ? mul_result :
                     id_ex_is_div0     ? div_result : alu_result0;
 assign ex_forward_result0 = op_result0;
@@ -430,17 +431,21 @@ assign ex_ecode0     = id_ex_exception0 ? id_ex_ecode0 : lsu_ecode;
 assign ex_exception1 = lsu_from_s1 && lsu_ex_exc;
 assign ex_ecode1     = lsu_ecode;
 
-// Drain MEM, WB, and Debug Trace Commit FIFO before any uncached memory access
-// so MMIO side effects (e.g. OPEN_TRACE, LED, NUM_MONITOR, timer) stay strictly ordered.
+// Drain MEM, WB, and Debug Trace Commit FIFO before any uncached MMIO access or
+// stable-counter read so confreg/trace side effects and rdcntv timing stay strictly ordered.
 wire ex_uncached_wait = id_ex_valid0 && ex_is_mem && data_uncached &&
                         !ex_exception0 && !ex_exception1 &&
                         !id_ex_refetch0 && !id_ex_ertn0 &&
                         (!dbg_fifo_empty || ex_mem_valid0 || mem_wb_valid0);
 
+wire ex_counter_wait  = id_ex_valid0 && id_ex_is_counter0 &&
+                        !id_ex_exception0 && !id_ex_refetch0 &&
+                        (!dbg_fifo_empty || ex_mem_valid0 || mem_wb_valid0);
+
 wire tlbsrch_wait = id_ex_valid0 && id_ex_tlbsrch0 && !id_ex_refetch0 && !id_ex_exception0 && tlbsrch_csr_busy;
 
 wire ex_ready_go = id_ex_refetch0 ||
-                   (!tlbsrch_wait && !div_wait &&
+                   (!tlbsrch_wait && !div_wait && !ex_counter_wait &&
                     (!ex_is_mem || ex_exception0 || ex_exception1 || data_addr_fire));
 assign ex_allowin = !id_ex_valid0 || (ex_ready_go && mem_allowin);
 

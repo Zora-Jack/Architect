@@ -1,5 +1,26 @@
+// Simple Dual-Port 4096x69 BRAM bank for the Even/Odd banked Debug Trace FIFO.
+module dbg_fifo_bank_ram(
+    input  wire        clk,
+    input  wire        wea,
+    input  wire [11:0] addra,
+    input  wire [68:0] dina,
+    input  wire        enb,
+    input  wire [11:0] addrb,
+    output reg  [68:0] doutb
+);
+    (* ram_style = "block" *) reg [68:0] mem [0:4095];
+    always @(posedge clk) begin
+        if (wea)
+            mem[addra] <= dina;
+    end
+    always @(posedge clk) begin
+        if (enb)
+            doutb <= mem[addrb];
+    end
+endmodule
+
 // Dual-issue MEM/WB registers, precise in-order architectural commit,
-// CSR/TLB redirects, and 32-entry in-order Debug Trace Commit FIFO.
+// CSR/TLB redirects, and 8192-entry Even/Odd SDP-BRAM Debug Trace Commit FIFO.
 module wb_stage(
     input  wire        clk,
     input  wire        reset,
@@ -102,16 +123,24 @@ reg [31:0] mem_wb_final_result1;
 reg        mem_wb_exception1;
 reg [5:0]  mem_wb_ecode1;
 
-// 32-entry in-order Debug Trace Commit FIFO (69 bits: {pc[31:0], wnum[4:0], wdata[31:0]})
-reg [68:0] dbg_fifo [0:31];
-reg [4:0]  dbg_head;
-reg [4:0]  dbg_tail;
-reg [5:0]  dbg_count;
+// Two-level Debug Trace Commit FIFO (69 bits: {pc[31:0], wnum[4:0], wdata[31:0]}):
+// - Head: 4-entry register FIFO (out_buf) for zero-latency empty bypass & FWFT BRAM hiding.
+// - Backing store: 8192-entry Even/Odd banked SDP BRAM (2 x 4096 x 69 = 16 BRAM36K).
+//   Opposite-parity banking supports 2 writes + 1 read per cycle with zero bank conflicts.
+reg [68:0] out_buf [0:3];
+reg [1:0]  out_head;
+reg [1:0]  out_tail;
+reg [2:0]  out_cnt;
+
+reg [12:0] b_head;
+reg [12:0] b_tail;
+reg [13:0] b_cnt;
+reg        bram_rd_v;
+reg        bram_rd_odd;
 reg [31:0] dbg_last_pc;
 
-// Backpressure before FIFO can fill (<= 28 guarantees at most 30/32 even after a 2-write commit).
-assign wb_allowin     = (dbg_count <= 6'd28);
-assign dbg_fifo_empty = (dbg_count == 6'd0);
+assign wb_allowin     = (b_cnt <= 14'd8180);
+assign dbg_fifo_empty = (out_cnt == 3'd0) && (b_cnt == 14'd0) && !bram_rd_v;
 
 wire wb_refetch = !reset && mem_wb_valid0 && mem_wb_refetch0;
 wire wb_exec0   = !reset && mem_wb_valid0 && !mem_wb_refetch0;
@@ -193,26 +222,81 @@ assign tlbrd_we    = wb_exec0 && mem_wb_tlbrd0 && !wb_ex0;
 assign tlb_fill_we = wb_exec0 && mem_wb_tlbfill0 && !wb_ex0;
 assign tlbsrch_we  = wb_exec0 && mem_wb_tlbsrch0 && !wb_ex0;
 
-// In-order Debug Trace Commit FIFO with empty-FIFO zero-latency bypass.
+// --- Two-Level Debug Trace Commit FIFO Control ---
 // Note: NEVER flush on pipeline_flush — entries already committed architecturally!
 wire        dbg_push0 = rf_we0 && (mem_wb_dest0 != 5'd0);
 wire        dbg_push1 = rf_we1 && (mem_wb_dest1 != 5'd0);
 wire [68:0] dbg_rec0  = {mem_wb_pc0, mem_wb_dest0, wb_result0};
 wire [68:0] dbg_rec1  = {mem_wb_pc1, mem_wb_dest1, wb_result1};
-wire [68:0] dbg_front = dbg_fifo[dbg_head];
 
-wire dbg_pop = !dbg_fifo_empty;
-wire [1:0] dbg_enq_cnt =
-    !dbg_fifo_empty ? ({1'b0, dbg_push0} + {1'b0, dbg_push1}) :
-    (dbg_push0 && dbg_push1) ? 2'd1 : 2'd0;
+wire        out_empty    = (out_cnt == 3'd0);
+wire        use_bram     = (b_cnt != 14'd0) || bram_rd_v || (out_cnt >= 3'd3);
+wire        push_to_bram = (dbg_push0 || dbg_push1) && use_bram;
+wire [1:0]  bram_push_cnt = push_to_bram ? ({1'b0, dbg_push0} + {1'b0, dbg_push1}) : 2'd0;
 
-wire [4:0] dbg_tail_p1 = dbg_tail + 5'd1;
+// Even/Odd BRAM write routing (b_tail and b_tail+1 always have opposite parity)
+wire        w0_en   = push_to_bram;
+wire        w1_en   = push_to_bram && dbg_push0 && dbg_push1;
+wire [68:0] w0_data = dbg_push0 ? dbg_rec0 : dbg_rec1;
+wire [68:0] w1_data = dbg_rec1;
+wire [12:0] b_tail_p1 = b_tail + 13'd1;
+
+wire        we_e    = !b_tail[0] ? w0_en         : w1_en;
+wire [11:0] waddr_e = !b_tail[0] ? b_tail[12:1]  : b_tail_p1[12:1];
+wire [68:0] wdata_e = !b_tail[0] ? w0_data       : w1_data;
+
+wire        we_o    =  b_tail[0] ? w0_en         : w1_en;
+wire [11:0] waddr_o =  b_tail[0] ? b_tail[12:1]  : b_tail_p1[12:1];
+wire [68:0] wdata_o =  b_tail[0] ? w0_data       : w1_data;
+
+// BRAM prefetch into 4-entry head FIFO (keeps out_cnt <= 3 and zero bubbles)
+wire        bram_rd_fire = !reset && (b_cnt != 14'd0) && (({1'b0, out_cnt} + {3'b0, bram_rd_v}) <= 4'd3);
+wire        rd_e         = bram_rd_fire && !b_head[0];
+wire        rd_o         = bram_rd_fire &&  b_head[0];
+wire [68:0] dout_e;
+wire [68:0] dout_o;
+
+dbg_fifo_bank_ram u_dbg_ram_e (
+    .clk  (clk         ),
+    .wea  (we_e && !reset),
+    .addra(waddr_e     ),
+    .dina (wdata_e     ),
+    .enb  (rd_e        ),
+    .addrb(b_head[12:1]),
+    .doutb(dout_e      )
+);
+
+dbg_fifo_bank_ram u_dbg_ram_o (
+    .clk  (clk         ),
+    .wea  (we_o && !reset),
+    .addra(waddr_o     ),
+    .dina (wdata_o     ),
+    .enb  (rd_o        ),
+    .addrb(b_head[12:1]),
+    .doutb(dout_o      )
+);
+
+wire [68:0] bram_rd_data = bram_rd_odd ? dout_o : dout_e;
+wire [68:0] out_front    = out_buf[out_head];
+wire [1:0]  out_tail_p1  = out_tail + 2'd1;
+
+wire out_pop = !out_empty;
+wire [1:0] out_enq_cnt =
+    !out_empty ? (bram_rd_v    ? 2'd1 :
+                  !use_bram    ? ({1'b0, dbg_push0} + {1'b0, dbg_push1}) : 2'd0) :
+    bram_rd_v  ? 2'd0 :
+    (!use_bram && dbg_push0 && dbg_push1) ? 2'd1 : 2'd0;
 
 always @(posedge clk) begin
     if (reset) begin
-        dbg_head    <= 5'd0;
-        dbg_tail    <= 5'd0;
-        dbg_count   <= 6'd0;
+        out_head    <= 2'd0;
+        out_tail    <= 2'd0;
+        out_cnt     <= 3'd0;
+        b_head      <= 13'd0;
+        b_tail      <= 13'd0;
+        b_cnt       <= 14'd0;
+        bram_rd_v   <= 1'b0;
+        bram_rd_odd <= 1'b0;
         dbg_last_pc <= 32'b0;
     end else begin
         if (wb_exec1 && !wb_ex1)
@@ -220,40 +304,55 @@ always @(posedge clk) begin
         else if (wb_exec0 && !wb_ex0)
             dbg_last_pc <= mem_wb_pc0;
 
-        if (!dbg_fifo_empty) begin
-            if (dbg_push0)
-                dbg_fifo[dbg_tail] <= dbg_rec0;
-            if (dbg_push1)
-                dbg_fifo[dbg_push0 ? dbg_tail_p1 : dbg_tail] <= dbg_rec1;
-        end else if (dbg_push0 && dbg_push1) begin
+        // Backing BRAM pointers & read pipeline
+        bram_rd_v   <= bram_rd_fire;
+        bram_rd_odd <= b_head[0];
+        b_head      <= b_head + {12'b0, bram_rd_fire};
+        b_tail      <= b_tail + {11'b0, bram_push_cnt};
+        b_cnt       <= b_cnt  + {12'b0, bram_push_cnt} - {13'b0, bram_rd_fire};
+
+        // 4-entry Head FIFO update
+        if (!out_empty) begin
+            if (bram_rd_v) begin
+                out_buf[out_tail] <= bram_rd_data;
+            end else if (!use_bram) begin
+                if (dbg_push0)
+                    out_buf[out_tail] <= dbg_rec0;
+                if (dbg_push1)
+                    out_buf[dbg_push0 ? out_tail_p1 : out_tail] <= dbg_rec1;
+            end
+        end else if (!bram_rd_v && !use_bram && dbg_push0 && dbg_push1) begin
             // Slot 0 bypasses straight to debug_wb_*; enqueue Slot 1 for next cycle.
-            dbg_fifo[dbg_tail] <= dbg_rec1;
+            out_buf[out_tail] <= dbg_rec1;
         end
 
-        dbg_head  <= dbg_head  + {4'b0, dbg_pop};
-        dbg_tail  <= dbg_tail  + {3'b0, dbg_enq_cnt};
-        dbg_count <= dbg_count + {4'b0, dbg_enq_cnt} - {5'b0, dbg_pop};
+        out_head <= out_head + {1'b0, out_pop};
+        out_tail <= out_tail + out_enq_cnt;
+        out_cnt  <= out_cnt  + {1'b0, out_enq_cnt} - {2'b0, out_pop};
     end
 end
 
 assign debug_wb_rf_we =
-    !dbg_fifo_empty           ? 4'b1111 :
-    (dbg_push0 || dbg_push1)  ? 4'b1111 : 4'b0000;
+    (!out_empty || bram_rd_v)             ? 4'b1111 :
+    (!use_bram && (dbg_push0 || dbg_push1)) ? 4'b1111 : 4'b0000;
 
 assign debug_wb_pc =
-    !dbg_fifo_empty ? dbg_front[68:37] :
-    dbg_push0       ? mem_wb_pc0 :
-    dbg_push1       ? mem_wb_pc1 :
-    mem_wb_valid0   ? mem_wb_pc0 : dbg_last_pc;
+    !out_empty               ? out_front[68:37]    :
+    bram_rd_v                ? bram_rd_data[68:37] :
+    (!use_bram && dbg_push0) ? mem_wb_pc0          :
+    (!use_bram && dbg_push1) ? mem_wb_pc1          :
+    mem_wb_valid0            ? mem_wb_pc0          : dbg_last_pc;
 
 assign debug_wb_rf_wnum =
-    !dbg_fifo_empty ? dbg_front[36:32] :
-    dbg_push0       ? mem_wb_dest0 :
-    dbg_push1       ? mem_wb_dest1 : 5'd0;
+    !out_empty               ? out_front[36:32]    :
+    bram_rd_v                ? bram_rd_data[36:32] :
+    (!use_bram && dbg_push0) ? mem_wb_dest0        :
+    (!use_bram && dbg_push1) ? mem_wb_dest1        : 5'd0;
 
 assign debug_wb_rf_wdata =
-    !dbg_fifo_empty ? dbg_front[31:0] :
-    dbg_push0       ? wb_result0 :
-    dbg_push1       ? wb_result1 : 32'b0;
+    !out_empty               ? out_front[31:0]     :
+    bram_rd_v                ? bram_rd_data[31:0]  :
+    (!use_bram && dbg_push0) ? wb_result0          :
+    (!use_bram && dbg_push1) ? wb_result1          : 32'b0;
 
 endmodule
