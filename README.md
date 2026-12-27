@@ -14,7 +14,16 @@
 
 三版均在 XC7A200T 上以 50 MHz 运行。两份优化版均通过实板无延迟、短延迟、长延迟三档各 72 项功能测试。综合加速按两项每 MHz 成绩相对原版的几何平均计算。
 
-**阅读竞赛代码时请注意**　两个分支保留了实际验收的提交，分支根目录 README 沿用课程基线说明。优化版实测、25 次提交的逐步收益和资源代价见[决赛报告](perf22/README.md)。可直接比较 [Codex 与原版](https://github.com/Zora-Jack/Architect/compare/652fac57f629487f8884280e1b93bd6b69675392...dfbe74d6dd4de08302d2a38aaa60c6cfd4f472fc) 或 [Antig 与原版](https://github.com/Zora-Jack/Architect/compare/652fac57f629487f8884280e1b93bd6b69675392...dd3bff5cb49aef8e90651370bd9c3ab2acf92d8c)。
+**阅读竞赛代码时请注意**　两个分支保留了实际验收的提交，之后追加了许可材料，分支根目录 README 沿用课程基线说明。优化版实测、25 次提交的逐步收益和资源代价见[决赛报告](perf22/README.md)。可直接比较 [Codex 与原版](https://github.com/Zora-Jack/Architect/compare/652fac57f629487f8884280e1b93bd6b69675392...dfbe74d6dd4de08302d2a38aaa60c6cfd4f472fc) 或 [Antig 与原版](https://github.com/Zora-Jack/Architect/compare/652fac57f629487f8884280e1b93bd6b69675392...dd3bff5cb49aef8e90651370bd9c3ab2acf92d8c)。
+
+## 贡献者与许可
+
+| 贡献者 | 代表性工作 |
+|---|---|
+| [Zora-Jack](https://github.com/Zora-Jack) | [取指缓冲](https://github.com/Zora-Jack/Architect/commit/8b12d05)、AXI 接口、[TLB 异常处理](https://github.com/Zora-Jack/Architect/commit/f440150)、性能竞赛与实板结果整理 |
+| [RuihanJia](https://github.com/RuihanJia) | [异常与计时器](https://github.com/Zora-Jack/Architect/commit/fc74b0f)、[双路组相联 Cache](https://github.com/Zora-Jack/Architect/commit/2ab35c8)、[DCache 集成](https://github.com/Zora-Jack/Architect/commit/4ab02db)和[性能工程导出](https://github.com/Zora-Jack/Architect/commit/71747d6) |
+
+双方有权授权的原创代码与文档采用 [Apache-2.0](LICENSE)。课程材料、第三方代码、厂商 IP 和基准程序的适用范围见 [第三方声明](THIRD_PARTY_NOTICES.md) 与 [NOTICE](NOTICE)。实板成绩为项目组自测。
 
 ## 从哪里开始
 

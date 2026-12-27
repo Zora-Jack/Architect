@@ -19,6 +19,8 @@
 
 **最能解释差距的一次改动是 Antig 引入顺序双发射。** 这一步将其 RTL 综合加速比从 1.3482× 提高到 1.7234×，单步提高 27.84%。代价也很明显，最终性能工程中 Antig 的全 SoC LUT 用量约为 Codex 的 2.43 倍。比赛按同频性能排名，面积不计入得分。
 
+**许可及引用**　[项目许可](../LICENSE)和[第三方声明](../THIRD_PARTY_NOTICES.md)分别说明原创部分和上游组件。成绩由项目组在实验板上测得，未经 EEMBC 官方认证。短仿真仅用于比较设计改动。
+
 ## 1. 比赛条件与计分
 
 双方独立从 [exp22 基线](https://github.com/Zora-Jack/Architect/commit/652fac57f629487f8884280e1b93bd6b69675392) 开发。Antig 的初始化提交 `48385d2` 与 `652fac5` 的 Git 文件树相同，未计作优化。按竞赛约定，双方使用 Vivado 2025.1、`xc7a200tfbg676-1`、`soc_lite_top`、原板约束及 50 MHz CPU 时钟。每队功能版和性能版使用本队同一提交的 CPU RTL，分别装载功能固件与性能固件。
@@ -212,8 +214,19 @@ cd soc_verify/soc_axi/run_vivado
 vivado -mode batch -source verify.tcl
 ```
 
-先将 HEAD 与第 7 节核对。导出目录必须尚不存在。功能验证检查 `DIRECTED PASS` 和 `----PASS!!!`。在对应的 `codex-perf` 或 `antig-perf` 下进入 `soc_verify/soc_axi/run_vivado`，执行相同的 Vivado 命令启动性能短测。切换 Dhrystone 的 Tcl 参数见[基线性能测试说明](https://github.com/Zora-Jack/Architect/tree/exp22#性能测试)。
+分支在上板后追加了许可材料。核对验收实现时，请确认 `git diff <第7节对应SHA> HEAD -- myCPU` 无输出。导出目录必须尚不存在。功能验证检查 `DIRECTED PASS` 和 `----PASS!!!`。在对应的 `codex-perf` 或 `antig-perf` 下进入 `soc_verify/soc_axi/run_vivado`，执行相同的 Vivado 命令启动性能短测。切换 Dhrystone 的 Tcl 参数见[基线性能测试说明](https://github.com/Zora-Jack/Architect/tree/exp22#性能测试)。
 
-这些命令用于复现分支自带的功能与性能仿真。完整竞赛的三档回归和 FPGA 上板需另行执行。两套工程分别综合、布局布线并生成位流，核对 50 MHz 时序后按第 2 节操作。重新实现的裕量可能变化，Codex 使用的附加物理优化见第 5 节。
+### 严格复核当时的计分提交
+
+公共计分工具会拒绝含非 RTL 更改的提交。持有本地计分环境时，请单独准备干净的复核副本，在空目录中从已克隆的分支按下列方式检出原 SHA。正常的 Vivado 验证可直接使用含许可材料的分支。对外分发旧版源码仍需随附适用的许可文件。
+
+```sh
+git clone --no-checkout codex replay/codex
+git -C replay/codex switch -C codex/final dfbe74d6dd4de08302d2a38aaa60c6cfd4f472fc
+git clone --no-checkout antig replay/antig
+git -C replay/antig switch -C antig/final dd3bff5cb49aef8e90651370bd9c3ab2acf92d8c
+```
+
+上述复核命令只在全新的 replay 目录中执行，任选对应队伍的两行。完整竞赛的三档回归和 FPGA 上板需另行执行。两套工程分别综合、布局布线并生成位流，核对 50 MHz 时序后按第 2 节操作。重新实现的裕量可能变化，Codex 使用的附加物理优化见第 5 节。
 
 仓库保留源码、工程脚本和汇总数据。位流、检查点、波形、原始工具日志、模型会话及交付压缩包留在本地。
