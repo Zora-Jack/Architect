@@ -64,6 +64,11 @@ module cache (
     reg [3:0]   fill_valid;
     reg [31:0]  fill_buf [0:3];
 
+    // One-entry post-refill Victim Writeback Buffer: lets refill read precede dirty eviction writeback.
+    reg         vbuf_valid;
+    reg [31:0]  vbuf_addr;
+    reg [127:0] vbuf_data;
+
     // Snapshot of a Write-Buffer entry writing BRAM on the same edge as a new lookup read.
     reg         fwd_old_valid;
     reg         fwd_old_way;
@@ -140,14 +145,21 @@ module cache (
                                           (hit_way ? way1_fwd_word : way0_fwd_word);
 
     // The bridge captures a whole victim at once. A bypass store has no refill.
+    // Cached dirty victims are buffered in vbuf and drained after the refill completes.
     wire [31:0] req_addr = {req_tag, req_index, req_bank, req_low};
-    assign wr_req = resetn && state == REPLACE && writeback_pending && wr_rdy;
-    assign wr_type = req_uncached ? {1'b0, req_size} : LINE_TYPE;
-    assign wr_addr = req_uncached ? req_addr : {victim_tag, req_index, 4'b0};
-    assign wr_wstrb = req_uncached ? req_wstrb : 4'b1111;
-    assign wr_data = req_uncached ? {96'b0, req_wdata} : way_data[miss_way];
+    wire        vbuf_wr_req   = resetn && vbuf_valid && wr_rdy;
+    wire        unc_wr_req    = resetn && (state == REPLACE) && req_uncached &&
+                                writeback_pending && !vbuf_valid && wr_rdy;
+    assign wr_req   = vbuf_wr_req || unc_wr_req;
+    assign wr_type  = vbuf_wr_req ? LINE_TYPE : {1'b0, req_size};
+    assign wr_addr  = vbuf_wr_req ? vbuf_addr : req_addr;
+    assign wr_wstrb = vbuf_wr_req ? 4'b1111   : req_wstrb;
+    assign wr_data  = vbuf_wr_req ? vbuf_data : {96'b0, req_wdata};
 
-    assign rd_req = resetn && state == REPLACE && !writeback_pending;
+    // Issue refill read immediately on REPLACE (even on the same cycle dirty victim enters vbuf),
+    // waiting only if a prior vbuf entry has not yet been handed off to the bridge.
+    assign rd_req = resetn && (state == REPLACE) && !vbuf_valid &&
+                    !(req_uncached && writeback_pending);
     assign rd_type = req_uncached ? {1'b0, req_size} : LINE_TYPE;
     assign rd_addr = req_uncached ? req_addr : {req_tag, req_index, 4'b0};
 
@@ -276,7 +288,13 @@ module cache (
             refill_bank       <= 2'b0;
             refill_resp_sent  <= 1'b0;
             fill_valid        <= 4'b0;
+            vbuf_valid        <= 1'b0;
+            vbuf_addr         <= 32'b0;
+            vbuf_data         <= 128'b0;
         end else begin
+            if (vbuf_wr_req)
+                vbuf_valid <= 1'b0;
+
             case (state)
                 INIT: begin
                     init_index <= init_index + 8'd1;
@@ -304,19 +322,30 @@ module cache (
                 end
 
                 MISS: begin
-                    state <= REPLACE;
+                    // Wait if a prior victim writeback is still waiting to hand off to the bridge.
+                    if (!vbuf_valid)
+                        state <= REPLACE;
                 end
 
                 REPLACE: begin
-                    if (wr_req) begin
-                        writeback_pending <= 1'b0;
-                        if (req_uncached)
-                            state <= IDLE;
-                    end else if (rd_req && rd_rdy) begin
-                        refill_bank      <= 2'b0;
-                        refill_resp_sent <= req_op;
-                        fill_valid       <= 4'b0;
-                        state            <= REFILL;
+                    if (req_uncached && writeback_pending) begin
+                        if (unc_wr_req) begin
+                            writeback_pending <= 1'b0;
+                            state             <= IDLE;
+                        end
+                    end else begin
+                        if (!req_uncached && writeback_pending) begin
+                            vbuf_valid        <= 1'b1;
+                            vbuf_addr         <= {victim_tag, req_index, 4'b0};
+                            vbuf_data         <= way_data[miss_way];
+                            writeback_pending <= 1'b0;
+                        end
+                        if (rd_req && rd_rdy) begin
+                            refill_bank      <= 2'b0;
+                            refill_resp_sent <= req_op;
+                            fill_valid       <= 4'b0;
+                            state            <= REFILL;
+                        end
                     end
                 end
 
