@@ -105,7 +105,8 @@ reg [63:0] stable_counter;
 wire        ex_ready_go;
 wire [65:0] mul_product;
 wire [31:0] mul_result;
-wire [79:0] div_product;
+wire [31:0] div_quotient;
+wire [31:0] div_remainder;
 reg [11:0] id_ex_alu_op;
 reg [31:0] id_ex_alu_src1;
 reg [31:0] id_ex_alu_src2;
@@ -113,6 +114,8 @@ reg [2:0]  id_ex_mul_op;
 reg [32:0] id_ex_mul_src1;
 reg [32:0] id_ex_mul_src2;
 reg [3:0]  id_ex_div_op;
+wire       div_is_signed = id_ex_div_op[0] | id_ex_div_op[1];
+wire       div_want_rem  = id_ex_div_op[1] | id_ex_div_op[3];
 reg [32:0] id_ex_div_src1;
 reg [32:0] id_ex_div_src2;
 reg [3:0]  id_ex_mem_we;
@@ -198,8 +201,7 @@ always @(posedge clk) begin
         if (id_ex_valid && id_ex_is_div
             && div_done && !div_result_valid)begin
                 div_result_valid <= 1'b1;
-                div_result_buf   <= (id_ex_div_op[1] | id_ex_div_op[3]) ?
-                    div_product[31:0] : div_product[71:40];
+                div_result_buf   <= div_want_rem ? div_remainder : div_quotient;
             end
     end
 end
@@ -212,21 +214,22 @@ assign ex_allowin = !id_ex_valid || (ex_ready_go && mem_allowin);
 assign div_start = !reset && id_ex_valid && id_ex_is_div && !div_sent
                    && !ex_exception && !pipeline_flush && !mem_redirect_pending && !id_ex_refetch;
 
-div_ip u_div_ip(
-    .aclk(clk),
-    .aresetn(~(reset || pipeline_flush)),
-    .s_axis_dividend_tvalid(div_start),
-    .s_axis_divisor_tvalid(div_start),
-    .s_axis_dividend_tdata({7'b0,id_ex_div_src1}),
-    .s_axis_divisor_tdata({7'b0,id_ex_div_src2}),
-    .m_axis_dout_tvalid(div_done),
-    .m_axis_dout_tdata(div_product)
+fast_div u_fast_div(
+    .clk      (clk),
+    .reset    (reset),
+    .flush    (pipeline_flush),
+    .start    (div_start),
+    .is_signed(div_is_signed),
+    .dividend (id_ex_div_src1[31:0]),
+    .divisor  (id_ex_div_src2[31:0]),
+    .done     (div_done),
+    .quotient (div_quotient),
+    .remainder(div_remainder)
 );
 
 assign div_wait = id_ex_valid && id_ex_is_div && !div_done && !div_result_valid;
-assign div_result = div_result_valid?div_result_buf:
-                    (id_ex_div_op[1] | id_ex_div_op[3]) ?
-                    div_product[31:0] : div_product[71:40];
+assign div_result = div_result_valid ? div_result_buf :
+                    (div_want_rem ? div_remainder : div_quotient);
 
 mul_ip u_mul_ip(
     .A(id_ex_mul_src1),
