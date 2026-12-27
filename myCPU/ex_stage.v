@@ -41,11 +41,12 @@ module ex_stage(
     input  wire [31:0] pc_reg,
     input  wire [5:0]  id_br_type,
     input  wire        id_br_uncond,
-    input  wire [1:0]  id_br_btype,
+    input  wire [2:0]  id_br_btype,
     input  wire [31:0] id_br_base,
     input  wire [31:0] id_br_offs,
     input  wire        id_pred_taken,
     input  wire [31:0] id_pred_target,
+    input  wire [12:0] id_pred_meta,
     input  wire [3:0]  mem_we_loc,
     input  wire        mem_signed,
     input  wire [3:0]  mem_re_loc,
@@ -107,10 +108,11 @@ module ex_stage(
     output wire [31:0] bpu_upd_pc,
     output wire       bpu_upd_is_br,
     output wire       bpu_upd_is_cond,
-    output wire [1:0] bpu_upd_btype,
+    output wire [2:0] bpu_upd_btype,
     output wire       bpu_upd_taken,
     output wire [31:0] bpu_upd_target,
-    output wire       bpu_upd_pred_taken
+    output wire       bpu_upd_pred_taken,
+    output wire [12:0] bpu_upd_meta
 );
 
 wire        ex_store_allowed;
@@ -141,11 +143,12 @@ reg        id_ex_is_counter;
 reg [31:0] id_ex_counter_value;
 reg [5:0]  id_ex_br_type;
 reg        id_ex_br_uncond;
-reg [1:0]  id_ex_br_btype;
+reg [2:0]  id_ex_br_btype;
 reg [31:0] id_ex_br_base;
 reg [31:0] id_ex_br_offs;
 reg        id_ex_pred_taken;
 reg [31:0] id_ex_pred_target;
+reg [12:0] id_ex_pred_meta;
 wire        div_start;
 wire        div_done;
 wire        div_wait;
@@ -197,6 +200,7 @@ always @(posedge clk) begin
         id_ex_br_offs <= id_br_offs;
         id_ex_pred_taken <= id_pred_taken;
         id_ex_pred_target <= id_pred_target;
+        id_ex_pred_meta <= id_pred_meta;
         id_ex_mul_op <= mul_op;
         id_ex_mul_src1 <= mul_src1;
         id_ex_mul_src2 <= mul_src2;
@@ -362,6 +366,7 @@ assign bpu_upd_is_br      = ex_is_br;
 assign bpu_upd_is_cond    = ex_is_cond_br;
 assign bpu_upd_btype      = id_ex_br_btype;
 assign bpu_upd_taken      = ex_actual_taken;
-assign bpu_upd_target     = ex_actual_target;
+assign bpu_upd_target     = ex_taken_target;
 assign bpu_upd_pred_taken = id_ex_pred_taken;
+assign bpu_upd_meta       = id_ex_pred_meta;
 endmodule

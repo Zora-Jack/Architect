@@ -10,6 +10,7 @@ module if_stage(
     input  wire [31:0] inst_sram_rdata,
     input  wire        pred_taken,
     input  wire [31:0] pred_target,
+    input  wire [12:0] pred_meta,
     input  wire        ex_br_mispred,
     input  wire [31:0] ex_br_redirect_pc,
     input  wire        pipeline_flush,
@@ -32,6 +33,7 @@ module if_stage(
     output wire [31:0] if_to_id_inst,
     output wire        if_to_id_pred_taken,
     output wire [31:0] if_to_id_pred_target,
+    output wire [12:0] if_to_id_pred_meta,
     output wire        bpu_pred_fire
 );
 
@@ -44,10 +46,12 @@ reg        fetch_discard;
 reg [31:0] fetch_pc;
 reg        fetch_pred_taken;
 reg [31:0] fetch_pred_target;
+reg [12:0] fetch_pred_meta;
 reg [31:0] fetch_buf_inst;
 reg [31:0] fetch_buf_pc;
 reg        fetch_buf_pred_taken;
 reg [31:0] fetch_buf_pred_target;
+reg [12:0] fetch_buf_pred_meta;
 reg        fetch_adef;
 reg        fetch_buf_adef;
 reg        fetch_tlbr;
@@ -119,6 +123,7 @@ always @(posedge clk) begin
             fetch_pc          <= fetch_vaddr;
             fetch_pred_taken  <= !pre_if_fault && pred_taken;
             fetch_pred_target <= pred_target;
+            fetch_pred_meta   <= pred_meta;
             fetch_adef        <= pre_if_adef;
             fetch_tlbr        <= pre_if_tlbr;
             fetch_pif         <= pre_if_pif;
@@ -148,6 +153,7 @@ always @(posedge clk) begin
         fetch_buf_pc          <= fetch_pc;
         fetch_buf_pred_taken  <= fetch_pred_taken;
         fetch_buf_pred_target <= fetch_pred_target;
+        fetch_buf_pred_meta   <= fetch_pred_meta;
         fetch_buf_adef        <= fetch_adef;
         fetch_buf_tlbr        <= fetch_tlbr;
         fetch_buf_pif         <= fetch_pif;
@@ -160,6 +166,7 @@ assign if_to_id_pc          = fetch_buf_valid ? fetch_buf_pc          : fetch_pc
 assign if_to_id_inst        = fetch_buf_valid ? fetch_buf_inst        : (fetch_fault ? 32'b0 : inst_sram_rdata);
 assign if_to_id_pred_taken  = fetch_buf_valid ? fetch_buf_pred_taken  : fetch_pred_taken;
 assign if_to_id_pred_target = fetch_buf_valid ? fetch_buf_pred_target : fetch_pred_target;
+assign if_to_id_pred_meta   = fetch_buf_valid ? fetch_buf_pred_meta   : fetch_pred_meta;
 assign if_to_id_adef  = fetch_buf_valid ? fetch_buf_adef : fetch_adef;
 assign if_to_id_tlbr  = fetch_buf_valid ? fetch_buf_tlbr : fetch_tlbr;
 assign if_to_id_pif   = fetch_buf_valid ? fetch_buf_pif  : fetch_pif;

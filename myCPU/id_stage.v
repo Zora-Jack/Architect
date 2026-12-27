@@ -46,14 +46,16 @@ module id_stage(
     input  wire [31:0] if_to_id_inst,
     input  wire        if_to_id_pred_taken,
     input  wire [31:0] if_to_id_pred_target,
+    input  wire [12:0] if_to_id_pred_meta,
     input  wire        ex_br_mispred,
     output wire [5:0]  id_br_type,
     output wire        id_br_uncond,
-    output wire [1:0]  id_br_btype,
+    output wire [2:0]  id_br_btype,
     output wire [31:0] id_br_base,
     output wire [31:0] id_br_offs,
     output reg         id_pred_taken,
     output reg  [31:0] id_pred_target,
+    output reg  [12:0] id_pred_meta,
     output wire [11:0] alu_op,
     output wire [2:0]  mul_op,
     output wire [3:0]  div_op,
@@ -250,6 +252,7 @@ always @(posedge clk) begin
             if_id_inst     <= if_to_id_inst;
             id_pred_taken  <= if_to_id_pred_taken;
             id_pred_target <= if_to_id_pred_target;
+            id_pred_meta   <= if_to_id_pred_meta;
             id_adef        <= if_to_id_adef;
             id_tlbr        <= if_to_id_tlbr;
             id_pif         <= if_to_id_pif;
@@ -551,13 +554,15 @@ assign rkd_value =
   | ({32{rkd_sel_wb}}     & wb_result)
   | ({32{rkd_sel_rf}}     & rf_rdata2);
 
-wire inst_br_call = inst_bl || (inst_jirl && (rd == 5'd1));
-wire inst_br_ret  = inst_jirl && (rd == 5'd0) && (rj == 5'd1) && (i16 == 16'd0);
+wire inst_br_ret   = inst_jirl && (rd == 5'd0) && (rj == 5'd1) && (i16 == 16'd0);
+wire inst_br_icall = inst_jirl && (rd == 5'd1);
 assign id_br_type   = {inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
 assign id_br_uncond = inst_b | inst_bl | inst_jirl;
-assign id_br_btype  = inst_br_ret  ? 2'b11 :
-                      inst_br_call ? 2'b10 :
-                      (inst_b || inst_jirl) ? 2'b01 : 2'b00;
+assign id_br_btype  = inst_br_ret   ? 3'b011 :
+                      inst_br_icall ? 3'b101 :
+                      inst_bl       ? 3'b010 :
+                      inst_jirl     ? 3'b100 :
+                      inst_b        ? 3'b001 : 3'b000;
 assign id_br_base   = inst_jirl ? rj_value : pc_reg;
 assign id_br_offs   = inst_jirl ? jirl_offs : br_offs;
 

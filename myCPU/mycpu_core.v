@@ -36,26 +36,30 @@ always @(posedge clk) reset <= ~resetn;
 // Named connections carry handshakes, operands, forwarding data and redirects.
 wire        pred_taken;
 wire [31:0] pred_target;
+wire [12:0] pred_meta;
 wire        bpu_pred_fire;
 wire        if_to_id_pred_taken;
 wire [31:0] if_to_id_pred_target;
+wire [12:0] if_to_id_pred_meta;
 wire [5:0]  id_br_type;
 wire        id_br_uncond;
-wire [1:0]  id_br_btype;
+wire [2:0]  id_br_btype;
 wire [31:0] id_br_base;
 wire [31:0] id_br_offs;
 wire        id_pred_taken;
 wire [31:0] id_pred_target;
+wire [12:0] id_pred_meta;
 wire        ex_br_mispred;
 wire [31:0] ex_br_redirect_pc;
 wire        bpu_upd_valid;
 wire [31:0] bpu_upd_pc;
 wire        bpu_upd_is_br;
 wire        bpu_upd_is_cond;
-wire [1:0]  bpu_upd_btype;
+wire [2:0]  bpu_upd_btype;
 wire        bpu_upd_taken;
 wire [31:0] bpu_upd_target;
 wire        bpu_upd_pred_taken;
+wire [12:0] bpu_upd_meta;
 wire [11:0] alu_op;
 wire [2:0]  mul_op;
 wire [3:0]  div_op;
@@ -314,9 +318,11 @@ bpu u_bpu (
     .reset         (reset             ),
     .pred_pc       (fetch_vaddr       ),
     .pred_fire     (bpu_pred_fire     ),
-    .recover_flush (fetch_redirect    ),
+    .pipeline_flush(pipeline_flush    ),
+    .ex_br_mispred (ex_br_mispred     ),
     .pred_taken    (pred_taken        ),
     .pred_target   (pred_target       ),
+    .pred_meta     (pred_meta         ),
     .upd_valid     (bpu_upd_valid     ),
     .upd_pc        (bpu_upd_pc        ),
     .upd_is_br     (bpu_upd_is_br     ),
@@ -324,7 +330,8 @@ bpu u_bpu (
     .upd_btype     (bpu_upd_btype     ),
     .upd_taken     (bpu_upd_taken     ),
     .upd_target    (bpu_upd_target    ),
-    .upd_pred_taken(bpu_upd_pred_taken)
+    .upd_pred_taken(bpu_upd_pred_taken),
+    .upd_meta      (bpu_upd_meta      )
 );
 
 if_stage u_if_stage (
@@ -341,6 +348,7 @@ if_stage u_if_stage (
     .inst_sram_rdata(inst_sram_rdata),
     .pred_taken(pred_taken),
     .pred_target(pred_target),
+    .pred_meta(pred_meta),
     .ex_br_mispred(ex_br_mispred),
     .ex_br_redirect_pc(ex_br_redirect_pc),
     .pipeline_flush(pipeline_flush),
@@ -360,6 +368,7 @@ if_stage u_if_stage (
     .if_to_id_inst(if_to_id_inst),
     .if_to_id_pred_taken(if_to_id_pred_taken),
     .if_to_id_pred_target(if_to_id_pred_target),
+    .if_to_id_pred_meta(if_to_id_pred_meta),
     .bpu_pred_fire(bpu_pred_fire)
 );
 
@@ -410,6 +419,7 @@ id_stage u_id_stage (
     .if_to_id_inst(if_to_id_inst),
     .if_to_id_pred_taken(if_to_id_pred_taken),
     .if_to_id_pred_target(if_to_id_pred_target),
+    .if_to_id_pred_meta(if_to_id_pred_meta),
     .ex_br_mispred(ex_br_mispred),
     .id_br_type(id_br_type),
     .id_br_uncond(id_br_uncond),
@@ -418,6 +428,7 @@ id_stage u_id_stage (
     .id_br_offs(id_br_offs),
     .id_pred_taken(id_pred_taken),
     .id_pred_target(id_pred_target),
+    .id_pred_meta(id_pred_meta),
     .alu_op(alu_op),
     .mul_op(mul_op),
     .div_op(div_op),
@@ -522,6 +533,7 @@ ex_stage u_ex_stage (
     .id_br_offs(id_br_offs),
     .id_pred_taken(id_pred_taken),
     .id_pred_target(id_pred_target),
+    .id_pred_meta(id_pred_meta),
     .mem_we_loc(mem_we_loc),
     .mem_signed(mem_signed),
     .mem_re_loc(mem_re_loc),
@@ -572,7 +584,8 @@ ex_stage u_ex_stage (
     .bpu_upd_btype(bpu_upd_btype),
     .bpu_upd_taken(bpu_upd_taken),
     .bpu_upd_target(bpu_upd_target),
-    .bpu_upd_pred_taken(bpu_upd_pred_taken)
+    .bpu_upd_pred_taken(bpu_upd_pred_taken),
+    .bpu_upd_meta(bpu_upd_meta)
 );
 
 mem_stage u_mem_stage (
