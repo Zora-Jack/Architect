@@ -1,25 +1,38 @@
-// 2-wide Pre-IF Branch Prediction Unit:
-// - Even/Odd banked 2-way 256-entry BTB (zero extra LUTRAMs for 2 simultaneous reads)
-// - Even/Odd banked 512-entry Bimodal base + 3-Table TAGE (512 entries each, GHR=8/16/32)
-// - Even/Odd banked 32-entry Per-PC Loop Predictor (speculative/architectural iter counts)
+// 4-Banked Pre-IF Branch Prediction Unit (banks indexed by pc[3:2] = 0..3):
+// - Provides up to 4 simultaneous same-line predictions in 1 cycle with zero extra LUTRAMs
+// - 4 x (2-way x 32-set) BTB = 256 entries
+// - 4 x 128-entry Bimodal base + 3-Table TAGE (4 x 128 = 512 entries each, GHR=8/16/32)
+// - 4 x 8-entry Per-PC Loop Predictor = 32 entries (speculative/architectural iter counts)
 // - 16-entry speculative/architectural RAS + 64-entry GHR-indexed IJTC
-// - Supports 2nd-word rollback (undo_second) when a 2-word fetch misses in ICache.
+// - Packet rule: at most 1 conditional branch or 1 taken branch per fetch packet so all
+//   words share the exact same packet-entry spec_ghr with zero serial lookup delay.
 module bpu(
     input  wire        clk,
     input  wire        reset,
-    // Pre-IF 2-wide prediction port (pred_pc0 and same-line pred_pc1 = pred_pc0 + 4)
+    // Pre-IF 4-wide same-line prediction port (starting at pred_pc0)
     input  wire [31:0] pred_pc0,
     input  wire        pred_fire,
-    input  wire        pred_fire2,
-    input  wire        undo_second,
+    input  wire        pred_uncached,
+    input  wire        undo_spec,
     input  wire        pipeline_flush,
     input  wire        ex_br_mispred,
+    // Fetch packet plan (1..4 instructions, next_pc, and per-word metadata)
+    output wire [2:0]  pkt_cnt,
+    output wire [31:0] pkt_next_pc,
+    output wire        pkt_has_bpu_upd,
+    output wire [1:0]  pkt_bpu_pos,
     output wire        pred0_taken,
     output wire [31:0] pred0_target,
     output wire [36:0] pred0_meta,
     output wire        pred1_taken,
     output wire [31:0] pred1_target,
     output wire [36:0] pred1_meta,
+    output wire        pred2_taken,
+    output wire [31:0] pred2_target,
+    output wire [36:0] pred2_meta,
+    output wire        pred3_taken,
+    output wire [31:0] pred3_target,
+    output wire [36:0] pred3_meta,
     // EX/MEM in-order update port (synchronous)
     input  wire        upd_valid,
     input  wire [31:0] upd_pc,
@@ -38,26 +51,26 @@ module bpu(
                      BTYPE_IND    = 3'b100,
                      BTYPE_ICALL  = 3'b101;
 
-    // --- TAGE folded-history index & tag hash functions ---
-    function [7:0] hash_idx1;
+    // Folded-history TAGE hash functions (7-bit index per 128-entry bank, 8-bit tag)
+    function [6:0] hash_idx1;
         input [31:0] pc; input [31:0] g;
-        hash_idx1 = pc[10:3] ^ g[7:0];
+        hash_idx1 = pc[10:4] ^ g[6:0] ^ {6'b0, g[7]};
     endfunction
     function [7:0] hash_tag1;
         input [31:0] pc; input [31:0] g;
         hash_tag1 = pc[18:11] ^ g[7:0] ^ {g[6:0], g[7]};
     endfunction
-    function [7:0] hash_idx2;
+    function [6:0] hash_idx2;
         input [31:0] pc; input [31:0] g;
-        hash_idx2 = pc[10:3] ^ g[7:0] ^ g[15:8];
+        hash_idx2 = pc[10:4] ^ g[6:0] ^ g[13:7] ^ {5'b0, g[15:14]};
     endfunction
     function [7:0] hash_tag2;
         input [31:0] pc; input [31:0] g;
         hash_tag2 = pc[18:11] ^ g[7:0] ^ {g[14:8], g[15]};
     endfunction
-    function [7:0] hash_idx3;
+    function [6:0] hash_idx3;
         input [31:0] pc; input [31:0] g;
-        hash_idx3 = pc[10:3] ^ g[7:0] ^ g[15:8] ^ g[23:16] ^ g[31:24];
+        hash_idx3 = pc[10:4] ^ g[6:0] ^ g[13:7] ^ g[20:14] ^ g[27:21] ^ {3'b0, g[31:28]};
     endfunction
     function [7:0] hash_tag3;
         input [31:0] pc; input [31:0] g;
@@ -69,53 +82,10 @@ module bpu(
                          ((c == 3'b000) ? 3'b000 : (c - 3'd1));
     endfunction
 
-    // --- Even/Odd banked 2-way x 64-set BTB (256 entries total) ---
-    // Entry = {tag[22:0], btype[2:0], target[31:2]} = 56 bits.
-    (* ram_style = "distributed" *) reg [55:0] btb_e_w0 [0:63];
-    (* ram_style = "distributed" *) reg [55:0] btb_e_w1 [0:63];
-    (* ram_style = "distributed" *) reg [55:0] btb_o_w0 [0:63];
-    (* ram_style = "distributed" *) reg [55:0] btb_o_w1 [0:63];
-    reg [63:0] btb_e_v0, btb_e_v1, btb_e_lru;
-    reg [63:0] btb_o_v0, btb_o_v1, btb_o_lru;
-
-    // --- Base Bimodal (Even/Odd banked, 512 entries) ---
-    reg [1:0] bim_e [0:255];
-    reg [1:0] bim_o [0:255];
-
-    // --- 3-Table Even/Odd Banked TAGE (T1:8b, T2:16b, T3:32b; 512 entries each) ---
-    // RAM payload = {tag[7:0], ctr[2:0]} = 11 bits; valid & u stored in resettable FF vectors.
-    (* ram_style = "distributed" *) reg [10:0] t1_e [0:255];
-    (* ram_style = "distributed" *) reg [10:0] t1_o [0:255];
-    (* ram_style = "distributed" *) reg [10:0] t2_e [0:255];
-    (* ram_style = "distributed" *) reg [10:0] t2_o [0:255];
-    (* ram_style = "distributed" *) reg [10:0] t3_e [0:255];
-    (* ram_style = "distributed" *) reg [10:0] t3_o [0:255];
-    reg [255:0] t1_e_v, t1_o_v, t2_e_v, t2_o_v, t3_e_v, t3_o_v;
-    reg [255:0] t1_e_u, t1_o_u, t2_e_u, t2_o_u, t3_e_u, t3_o_u;
-
     // --- 32-bit Global Branch History Register ---
     reg [31:0] spec_ghr;
     reg [31:0] arch_ghr;
-    reg [31:0] saved_ghr_s0;
-
-    // --- 32-entry Even/Odd Banked Per-PC Loop Predictor (16 Even + 16 Odd) ---
-    reg [15:0] lp_e_v, lp_o_v;
-    reg [15:0] lp_e_dir, lp_o_dir;
-    reg [9:0]  lp_e_tag   [0:15];
-    reg [9:0]  lp_o_tag   [0:15];
-    reg [7:0]  lp_e_past  [0:15];
-    reg [7:0]  lp_o_past  [0:15];
-    reg [1:0]  lp_e_conf  [0:15];
-    reg [1:0]  lp_o_conf  [0:15];
-    reg [7:0]  lp_e_siter [0:15];
-    reg [7:0]  lp_o_siter [0:15];
-    reg [7:0]  lp_e_aiter [0:15];
-    reg [7:0]  lp_o_aiter [0:15];
-
-    reg        undo_lp_v;
-    reg        undo_lp_odd;
-    reg [3:0]  undo_lp_idx;
-    reg [7:0]  undo_lp_siter;
+    reg [31:0] saved_ghr;
 
     // --- 64-entry GHR-indexed Indirect Jump Target Cache (IJTC) ---
     (* ram_style = "distributed" *) reg [29:0] ijtc_tgt [0:63];
@@ -126,340 +96,459 @@ module bpu(
     reg [29:0] arch_ras [0:15];
     reg [3:0]  spec_tos;
     reg [3:0]  arch_tos;
-    reg [3:0]  saved_tos_s0;
+    reg [3:0]  saved_tos;
 
-    // --- Pre-IF Dual Lookup (pred_pc0 and same-line pred_pc1 = pred_pc0 + 4) ---
-    wire [31:0] pred_pc1 = {pred_pc0[31:4], pred_pc0[3:2] + 2'd1, 2'b00};
-    wire        p0_odd   = pred_pc0[2];
+    // --- Rollback snapshot for Loop Predictor on partial miss ---
+    reg        undo_lp_v;
+    reg [1:0]  undo_lp_bank;
+    reg [2:0]  undo_lp_idx;
+    reg [7:0]  undo_lp_siter;
 
-    // Even/Odd BTB lookup
-    wire [5:0]  e_btb_idx = p0_odd ? pred_pc1[8:3] : pred_pc0[8:3];
-    wire [5:0]  o_btb_idx = p0_odd ? pred_pc0[8:3] : pred_pc1[8:3];
-    wire [22:0] e_btb_tag = p0_odd ? pred_pc1[31:9] : pred_pc0[31:9];
-    wire [22:0] o_btb_tag = p0_odd ? pred_pc0[31:9] : pred_pc1[31:9];
-
-    wire [55:0] e_w0    = btb_e_w0[e_btb_idx];
-    wire [55:0] e_w1    = btb_e_w1[e_btb_idx];
-    wire        e_hit0  = btb_e_v0[e_btb_idx] && (e_w0[55:33] == e_btb_tag);
-    wire        e_hit1  = btb_e_v1[e_btb_idx] && (e_w1[55:33] == e_btb_tag);
-    wire        e_hit   = e_hit0 || e_hit1;
-    wire [2:0]  e_btype = e_hit1 ? e_w1[32:30] : e_w0[32:30];
-    wire [29:0] e_tgt   = e_hit1 ? e_w1[29:0]  : e_w0[29:0];
-
-    wire [55:0] o_w0    = btb_o_w0[o_btb_idx];
-    wire [55:0] o_w1    = btb_o_w1[o_btb_idx];
-    wire        o_hit0  = btb_o_v0[o_btb_idx] && (o_w0[55:33] == o_btb_tag);
-    wire        o_hit1  = btb_o_v1[o_btb_idx] && (o_w1[55:33] == o_btb_tag);
-    wire        o_hit   = o_hit0 || o_hit1;
-    wire [2:0]  o_btype = o_hit1 ? o_w1[32:30] : o_w0[32:30];
-    wire [29:0] o_tgt   = o_hit1 ? o_w1[29:0]  : o_w0[29:0];
-
-    wire        p0_hit     = p0_odd ? o_hit   : e_hit;
-    wire [2:0]  p0_btype   = p0_odd ? o_btype : e_btype;
-    wire [29:0] p0_tgt_hi  = p0_odd ? o_tgt   : e_tgt;
-    wire        p0_is_cond = (p0_btype == BTYPE_COND);
-    wire        p0_is_call = (p0_btype == BTYPE_CALL) || (p0_btype == BTYPE_ICALL);
-    wire        p0_is_ret  = (p0_btype == BTYPE_RET);
-    wire        p0_is_ind  = (p0_btype == BTYPE_IND)  || (p0_btype == BTYPE_ICALL);
-
-    wire        p1_hit     = p0_odd ? e_hit   : o_hit;
-    wire [2:0]  p1_btype   = p0_odd ? e_btype : o_btype;
-    wire [29:0] p1_tgt_hi  = p0_odd ? e_tgt   : o_tgt;
-    wire        p1_is_cond = (p1_btype == BTYPE_COND);
-    wire        p1_is_call = (p1_btype == BTYPE_CALL) || (p1_btype == BTYPE_ICALL);
-    wire        p1_is_ret  = (p1_btype == BTYPE_RET);
-    wire        p1_is_ind  = (p1_btype == BTYPE_IND)  || (p1_btype == BTYPE_ICALL);
-
-    // Slot 1 uses GHR assuming Slot 0 fell through (pred1_* is only used when !pred0_taken)
-    wire [31:0] ghr_for_p1 = (p0_hit && p0_is_cond) ? {spec_ghr[30:0], 1'b0} : spec_ghr;
-
-    // Route Even/Odd bank PCs & GHRs so both slots look up opposite banks simultaneously
-    wire [31:0] e_pc  = p0_odd ? pred_pc1   : pred_pc0;
-    wire [31:0] o_pc  = p0_odd ? pred_pc0   : pred_pc1;
-    wire [31:0] e_ghr = p0_odd ? ghr_for_p1 : spec_ghr;
-    wire [31:0] o_ghr = p0_odd ? spec_ghr   : ghr_for_p1;
-
-    // Base Bimodal lookup
-    wire        e_bim_tkn = bim_e[e_pc[10:3]][1];
-    wire        o_bim_tkn = bim_o[o_pc[10:3]][1];
-
-    // Even-bank TAGE lookup
-    wire [7:0]  e_idx1 = hash_idx1(e_pc, e_ghr);
-    wire [7:0]  e_tag1 = hash_tag1(e_pc, e_ghr);
-    wire [10:0] e_r1   = t1_e[e_idx1];
-    wire        e_h1   = t1_e_v[e_idx1] && (e_r1[10:3] == e_tag1);
-    wire        e_p1   = e_r1[2];
-
-    wire [7:0]  e_idx2 = hash_idx2(e_pc, e_ghr);
-    wire [7:0]  e_tag2 = hash_tag2(e_pc, e_ghr);
-    wire [10:0] e_r2   = t2_e[e_idx2];
-    wire        e_h2   = t2_e_v[e_idx2] && (e_r2[10:3] == e_tag2);
-    wire        e_p2   = e_r2[2];
-
-    wire [7:0]  e_idx3 = hash_idx3(e_pc, e_ghr);
-    wire [7:0]  e_tag3 = hash_tag3(e_pc, e_ghr);
-    wire [10:0] e_r3   = t3_e[e_idx3];
-    wire        e_h3   = t3_e_v[e_idx3] && (e_r3[10:3] == e_tag3);
-    wire        e_p3   = e_r3[2];
-
-    wire [1:0]  e_prov = e_h3 ? 2'd3 : e_h2 ? 2'd2 : e_h1 ? 2'd1 : 2'd0;
-    wire        e_tage_pred = e_h3 ? e_p3 : e_h2 ? e_p2 : e_h1 ? e_p1 : e_bim_tkn;
-    wire        e_alt_pred  = e_h3 ? (e_h2 ? e_p2 : e_h1 ? e_p1 : e_bim_tkn) :
-                              e_h2 ? (e_h1 ? e_p1 : e_bim_tkn) : e_bim_tkn;
-
-    // Odd-bank TAGE lookup
-    wire [7:0]  o_idx1 = hash_idx1(o_pc, o_ghr);
-    wire [7:0]  o_tag1 = hash_tag1(o_pc, o_ghr);
-    wire [10:0] o_r1   = t1_o[o_idx1];
-    wire        o_h1   = t1_o_v[o_idx1] && (o_r1[10:3] == o_tag1);
-    wire        o_p1   = o_r1[2];
-
-    wire [7:0]  o_idx2 = hash_idx2(o_pc, o_ghr);
-    wire [7:0]  o_tag2 = hash_tag2(o_pc, o_ghr);
-    wire [10:0] o_r2   = t2_o[o_idx2];
-    wire        o_h2   = t2_o_v[o_idx2] && (o_r2[10:3] == o_tag2);
-    wire        o_p2   = o_r2[2];
-
-    wire [7:0]  o_idx3 = hash_idx3(o_pc, o_ghr);
-    wire [7:0]  o_tag3 = hash_tag3(o_pc, o_ghr);
-    wire [10:0] o_r3   = t3_o[o_idx3];
-    wire        o_h3   = t3_o_v[o_idx3] && (o_r3[10:3] == o_tag3);
-    wire        o_p3   = o_r3[2];
-
-    wire [1:0]  o_prov = o_h3 ? 2'd3 : o_h2 ? 2'd2 : o_h1 ? 2'd1 : 2'd0;
-    wire        o_tage_pred = o_h3 ? o_p3 : o_h2 ? o_p2 : o_h1 ? o_p1 : o_bim_tkn;
-    wire        o_alt_pred  = o_h3 ? (o_h2 ? o_p2 : o_h1 ? o_p1 : o_bim_tkn) :
-                              o_h2 ? (o_h1 ? o_p1 : o_bim_tkn) : o_bim_tkn;
-
-    // Even/Odd Loop Predictor lookup
-    wire [3:0]  e_lp_idx   = e_pc[6:3];
-    wire [9:0]  e_lp_tag   = e_pc[16:7];
-    wire        e_lp_hit   = lp_e_v[e_lp_idx] && (lp_e_tag[e_lp_idx] == e_lp_tag);
-    wire        e_lp_use   = e_lp_hit && (lp_e_conf[e_lp_idx] >= 2'd2) && (lp_e_past[e_lp_idx] >= 8'd2);
-    wire        e_lp_dir   = lp_e_dir[e_lp_idx];
-    wire [7:0]  e_lp_siter = lp_e_siter[e_lp_idx];
-    wire        e_lp_exit  = (e_lp_siter == lp_e_past[e_lp_idx]);
-    wire        e_lp_pred  = e_lp_exit ? !e_lp_dir : e_lp_dir;
-
-    wire [3:0]  o_lp_idx   = o_pc[6:3];
-    wire [9:0]  o_lp_tag   = o_pc[16:7];
-    wire        o_lp_hit   = lp_o_v[o_lp_idx] && (lp_o_tag[o_lp_idx] == o_lp_tag);
-    wire        o_lp_use   = o_lp_hit && (lp_o_conf[o_lp_idx] >= 2'd2) && (lp_o_past[o_lp_idx] >= 8'd2);
-    wire        o_lp_dir   = lp_o_dir[o_lp_idx];
-    wire [7:0]  o_lp_siter = lp_o_siter[o_lp_idx];
-    wire        o_lp_exit  = (o_lp_siter == lp_o_past[o_lp_idx]);
-    wire        o_lp_pred  = o_lp_exit ? !o_lp_dir : o_lp_dir;
-
-    // Final Slot 0 & Slot 1 Direction, Target, and Metadata
-    wire [1:0]  p0_prov      = p0_odd ? o_prov      : e_prov;
-    wire        p0_tage_pred = p0_odd ? o_tage_pred : e_tage_pred;
-    wire        p0_alt_pred  = p0_odd ? o_alt_pred  : e_alt_pred;
-    wire        p0_lp_use    = p0_odd ? o_lp_use    : e_lp_use;
-    wire        p0_lp_pred   = p0_odd ? o_lp_pred   : e_lp_pred;
-    wire        p0_dir_tkn   = p0_lp_use ? p0_lp_pred : p0_tage_pred;
-    wire [5:0]  p0_ijtc_idx  = pred_pc0[7:2] ^ spec_ghr[5:0];
-    wire [29:0] p0_ind_tgt   = ijtc_valid[p0_ijtc_idx] ? ijtc_tgt[p0_ijtc_idx] : p0_tgt_hi;
-
-    assign pred0_taken  = (pred_pc0[1:0] == 2'b00) && p0_hit && (!p0_is_cond || p0_dir_tkn);
-    assign pred0_target = p0_is_ret ? {spec_ras[spec_tos], 2'b00} :
-                          p0_is_ind ? {p0_ind_tgt, 2'b00} :
-                                      {p0_tgt_hi, 2'b00};
-    assign pred0_meta   = {spec_ghr, p0_prov, p0_tage_pred, p0_alt_pred, p0_lp_use};
-
-    wire [1:0]  p1_prov      = p0_odd ? e_prov      : o_prov;
-    wire        p1_tage_pred = p0_odd ? e_tage_pred : o_tage_pred;
-    wire        p1_alt_pred  = p0_odd ? e_alt_pred  : o_alt_pred;
-    wire        p1_lp_use    = p0_odd ? e_lp_use    : o_lp_use;
-    wire        p1_lp_pred   = p0_odd ? e_lp_pred   : o_lp_pred;
-    wire        p1_dir_tkn   = p1_lp_use ? p1_lp_pred : p1_tage_pred;
-    wire [5:0]  p1_ijtc_idx  = pred_pc1[7:2] ^ ghr_for_p1[5:0];
-    wire [29:0] p1_ind_tgt   = ijtc_valid[p1_ijtc_idx] ? ijtc_tgt[p1_ijtc_idx] : p1_tgt_hi;
-
-    assign pred1_taken  = (pred_pc0[1:0] == 2'b00) && p1_hit && (!p1_is_cond || p1_dir_tkn);
-    assign pred1_target = p1_is_ret ? {spec_ras[spec_tos], 2'b00} :
-                          p1_is_ind ? {p1_ind_tgt, 2'b00} :
-                                      {p1_tgt_hi, 2'b00};
-    assign pred1_meta   = {ghr_for_p1, p1_prov, p1_tage_pred, p1_alt_pred, p1_lp_use};
-
-    // --- EX/MEM Update Decoding ---
+    // --- EX/MEM Update Decode ---
     wire [31:0] u_pred_ghr  = upd_meta[36:5];
     wire [1:0]  u_prov      = upd_meta[4:3];
     wire        u_prov_pred = upd_meta[2];
     wire        u_alt_pred  = upd_meta[1];
     wire        u_lp_used   = upd_meta[0];
 
-    wire        u_odd      = upd_pc[2];
-    wire [5:0]  u_btb_idx  = upd_pc[8:3];
+    wire [1:0]  u_bank     = upd_pc[3:2];
+    wire [4:0]  u_btb_idx  = upd_pc[8:4];
     wire [22:0] u_btb_tag  = upd_pc[31:9];
-    wire        u_e_hit0   = btb_e_v0[u_btb_idx] && (btb_e_w0[u_btb_idx][55:33] == u_btb_tag);
-    wire        u_e_hit1   = btb_e_v1[u_btb_idx] && (btb_e_w1[u_btb_idx][55:33] == u_btb_tag);
-    wire        u_e_alloc  = !btb_e_v0[u_btb_idx] ? 1'b0 :
-                             !btb_e_v1[u_btb_idx] ? 1'b1 : btb_e_lru[u_btb_idx];
-    wire        u_o_hit0   = btb_o_v0[u_btb_idx] && (btb_o_w0[u_btb_idx][55:33] == u_btb_tag);
-    wire        u_o_hit1   = btb_o_v1[u_btb_idx] && (btb_o_w1[u_btb_idx][55:33] == u_btb_tag);
-    wire        u_o_alloc  = !btb_o_v0[u_btb_idx] ? 1'b0 :
-                             !btb_o_v1[u_btb_idx] ? 1'b1 : btb_o_lru[u_btb_idx];
     wire [55:0] u_entry    = {u_btb_tag, upd_btype, upd_target[31:2]};
-
-    // Bimodal update
-    wire [7:0]  u_bim_idx  = upd_pc[10:3];
-    wire [1:0]  u_bim_cur  = u_odd ? bim_o[u_bim_idx] : bim_e[u_bim_idx];
-    wire [1:0]  u_bim_nxt  = upd_taken ?
-                             ((u_bim_cur == 2'b11) ? 2'b11 : (u_bim_cur + 2'd1)) :
-                             ((u_bim_cur == 2'b00) ? 2'b00 : (u_bim_cur - 2'd1));
-
-    // TAGE update lookups
-    wire [7:0]  u_idx1 = hash_idx1(upd_pc, u_pred_ghr);
-    wire [7:0]  u_tag1 = hash_tag1(upd_pc, u_pred_ghr);
-    wire [10:0] u_r1   = u_odd ? t1_o[u_idx1] : t1_e[u_idx1];
-    wire        u_v1   = u_odd ? t1_o_v[u_idx1] : t1_e_v[u_idx1];
-    wire        u_u1   = u_odd ? t1_o_u[u_idx1] : t1_e_u[u_idx1];
-    wire        u_h1   = u_v1 && (u_r1[10:3] == u_tag1);
-
-    wire [7:0]  u_idx2 = hash_idx2(upd_pc, u_pred_ghr);
-    wire [7:0]  u_tag2 = hash_tag2(upd_pc, u_pred_ghr);
-    wire [10:0] u_r2   = u_odd ? t2_o[u_idx2] : t2_e[u_idx2];
-    wire        u_v2   = u_odd ? t2_o_v[u_idx2] : t2_e_v[u_idx2];
-    wire        u_u2   = u_odd ? t2_o_u[u_idx2] : t2_e_u[u_idx2];
-    wire        u_h2   = u_v2 && (u_r2[10:3] == u_tag2);
-
-    wire [7:0]  u_idx3 = hash_idx3(upd_pc, u_pred_ghr);
-    wire [7:0]  u_tag3 = hash_tag3(upd_pc, u_pred_ghr);
-    wire [10:0] u_r3   = u_odd ? t3_o[u_idx3] : t3_e[u_idx3];
-    wire        u_v3   = u_odd ? t3_o_v[u_idx3] : t3_e_v[u_idx3];
-    wire        u_u3   = u_odd ? t3_o_u[u_idx3] : t3_e_u[u_idx3];
-    wire        u_h3   = u_v3 && (u_r3[10:3] == u_tag3);
-
-    wire        u_tage_mispred = (u_prov_pred != upd_taken);
-    wire        u_need_alloc   = u_tage_mispred && !u_lp_used && (u_prov < 2'd3);
-    wire        u_elig1        = (u_prov < 2'd1) && (!u_v1 || !u_u1);
-    wire        u_elig2        = (u_prov < 2'd2) && (!u_v2 || !u_u2);
-    wire        u_elig3        = (u_prov < 2'd3) && (!u_v3 || !u_u3);
-    wire        u_alloc1       = u_need_alloc && u_elig1;
-    wire        u_alloc2       = u_need_alloc && !u_elig1 && u_elig2;
-    wire        u_alloc3       = u_need_alloc && !u_elig1 && !u_elig2 && u_elig3;
-    wire        u_age_longer   = u_need_alloc && !u_elig1 && !u_elig2 && !u_elig3;
-    wire [2:0]  u_alloc_ctr    = upd_taken ? 3'b100 : 3'b011;
-
-    // Loop predictor architectural update computation
-    wire [3:0]  u_lp_idx   = upd_pc[6:3];
+    wire [6:0]  u_bim_idx  = upd_pc[10:4];
+    wire [6:0]  u_idx1     = hash_idx1(upd_pc, u_pred_ghr);
+    wire [7:0]  u_tag1     = hash_tag1(upd_pc, u_pred_ghr);
+    wire [6:0]  u_idx2     = hash_idx2(upd_pc, u_pred_ghr);
+    wire [7:0]  u_tag2     = hash_tag2(upd_pc, u_pred_ghr);
+    wire [6:0]  u_idx3     = hash_idx3(upd_pc, u_pred_ghr);
+    wire [7:0]  u_tag3     = hash_tag3(upd_pc, u_pred_ghr);
+    wire [2:0]  u_lp_idx   = upd_pc[6:4];
     wire [9:0]  u_lp_tag   = upd_pc[16:7];
-    wire        u_lp_v     = u_odd ? lp_o_v[u_lp_idx]     : lp_e_v[u_lp_idx];
-    wire        u_lp_dir   = u_odd ? lp_o_dir[u_lp_idx]   : lp_e_dir[u_lp_idx];
-    wire [9:0]  u_lp_etag  = u_odd ? lp_o_tag[u_lp_idx]   : lp_e_tag[u_lp_idx];
-    wire [7:0]  u_lp_past  = u_odd ? lp_o_past[u_lp_idx]  : lp_e_past[u_lp_idx];
-    wire [1:0]  u_lp_conf  = u_odd ? lp_o_conf[u_lp_idx]  : lp_e_conf[u_lp_idx];
-    wire [7:0]  u_lp_aiter = u_odd ? lp_o_aiter[u_lp_idx] : lp_e_aiter[u_lp_idx];
-    wire        u_lp_hit   = u_lp_v && (u_lp_etag == u_lp_tag);
-    wire        u_lp_alloc = !u_lp_hit && (!u_lp_v || (u_lp_conf == 2'd0));
-
-    wire [7:0]  u_lp_aiter_inc  = (u_lp_aiter == 8'hff) ? 8'hff : (u_lp_aiter + 8'd1);
-    wire        u_lp_same_dir   = (upd_taken == u_lp_dir);
-    wire [7:0]  u_lp_aiter_next =
-        u_lp_hit   ? (u_lp_same_dir ? u_lp_aiter_inc : 8'd0) :
-        u_lp_alloc ? 8'd1 : u_lp_aiter;
-
-    // IJTC & RAS helpers
+    wire        u_tage_mp  = (u_prov_pred != upd_taken);
+    wire        u_need_alloc = u_tage_mp && !u_lp_used && (u_prov < 2'd3);
+    wire [2:0]  u_alloc_ctr = upd_taken ? 3'b100 : 3'b011;
     wire [5:0]  u_ijtc_idx = upd_pc[7:2] ^ u_pred_ghr[5:0];
     wire        u_is_ind   = (upd_btype == BTYPE_IND) || (upd_btype == BTYPE_ICALL);
+    wire        recover_flush = pipeline_flush || ex_br_mispred;
 
-    wire [31:0] pred_pc0_p4   = pred_pc0 + 32'd4;
-    wire [31:0] pred_pc1_p4   = pred_pc1 + 32'd4;
-    wire [31:0] upd_pc_p4     = upd_pc   + 32'd4;
+    // --- 4 Parallel Same-Line Predictor Banks (Bank k handles pc[3:2] == k) ---
+    wire [3:0]  bk_hit;
+    wire [2:0]  bk_btype    [0:3];
+    wire [29:0] bk_tgt_hi   [0:3];
+    wire [3:0]  bk_is_cond;
+    wire [3:0]  bk_is_call;
+    wire [3:0]  bk_is_ret;
+    wire [3:0]  bk_is_ind;
+    wire [1:0]  bk_prov     [0:3];
+    wire [3:0]  bk_tage_pred;
+    wire [3:0]  bk_alt_pred;
+    wire [3:0]  bk_lp_hit;
+    wire [3:0]  bk_lp_use;
+    wire [3:0]  bk_lp_dir;
+    wire [7:0]  bk_lp_siter [0:3];
+    wire [3:0]  bk_dir_tkn;
+    wire [3:0]  bk_taken;
+    wire [31:0] bk_target   [0:3];
+    wire [36:0] bk_meta     [0:3];
+
+    // Packet-selected single speculative branch update signals (resolved below after bank lookup)
+    wire        pkt_cond_upd;
+    wire [1:0]  pkt_cond_bank;
+    wire        pkt_cond_tkn;
+
+    wire [31:0] line_base_pc = {pred_pc0[31:4], 4'b0000};
+    wire [4:0]  p_btb_idx    = pred_pc0[8:4];
+    wire [22:0] p_btb_tag    = pred_pc0[31:9];
+    wire [6:0]  p_bim_idx    = pred_pc0[10:4];
+    wire [6:0]  p_idx1       = hash_idx1(line_base_pc, spec_ghr);
+    wire [7:0]  p_tag1       = hash_tag1(line_base_pc, spec_ghr);
+    wire [6:0]  p_idx2       = hash_idx2(line_base_pc, spec_ghr);
+    wire [7:0]  p_tag2       = hash_tag2(line_base_pc, spec_ghr);
+    wire [6:0]  p_idx3       = hash_idx3(line_base_pc, spec_ghr);
+    wire [7:0]  p_tag3       = hash_tag3(line_base_pc, spec_ghr);
+    wire [2:0]  p_lp_idx     = pred_pc0[6:4];
+    wire [9:0]  p_lp_tag     = pred_pc0[16:7];
+
+    genvar b;
+    generate
+        for (b = 0; b < 4; b = b + 1) begin : gen_bank
+            localparam [1:0] BK = b;
+
+            // BTB: 2-way x 32 sets (56 bits)
+            (* ram_style = "distributed" *) reg [55:0] btb_w0 [0:31];
+            (* ram_style = "distributed" *) reg [55:0] btb_w1 [0:31];
+            reg [31:0] btb_v0, btb_v1, btb_lru;
+
+            // Base Bimodal: 128 entries
+            reg [1:0] bim [0:127];
+
+            // 3-Table TAGE: 128 entries each ({tag[7:0], ctr[2:0]} = 11 bits)
+            (* ram_style = "distributed" *) reg [10:0] t1 [0:127];
+            (* ram_style = "distributed" *) reg [10:0] t2 [0:127];
+            (* ram_style = "distributed" *) reg [10:0] t3 [0:127];
+            reg [127:0] t1_v, t2_v, t3_v;
+            reg [127:0] t1_u, t2_u, t3_u;
+
+            // Loop Predictor: 8 entries
+            reg [7:0] lp_v, lp_dir;
+            reg [9:0] lp_tag   [0:7];
+            reg [7:0] lp_past  [0:7];
+            reg [1:0] lp_conf  [0:7];
+            reg [7:0] lp_siter [0:7];
+            reg [7:0] lp_aiter [0:7];
+
+            // --- Parallel Pre-IF Lookup for Bank BK ---
+            wire [55:0] bw0   = btb_w0[p_btb_idx];
+            wire [55:0] bw1   = btb_w1[p_btb_idx];
+            wire        bhit0 = btb_v0[p_btb_idx] && (bw0[55:33] == p_btb_tag);
+            wire        bhit1 = btb_v1[p_btb_idx] && (bw1[55:33] == p_btb_tag);
+            assign bk_hit[b]     = bhit0 || bhit1;
+            assign bk_btype[b]   = bhit1 ? bw1[32:30] : bw0[32:30];
+            assign bk_tgt_hi[b]  = bhit1 ? bw1[29:0]  : bw0[29:0];
+            assign bk_is_cond[b] = (bk_btype[b] == BTYPE_COND);
+            assign bk_is_call[b] = (bk_btype[b] == BTYPE_CALL) || (bk_btype[b] == BTYPE_ICALL);
+            assign bk_is_ret[b]  = (bk_btype[b] == BTYPE_RET);
+            assign bk_is_ind[b]  = (bk_btype[b] == BTYPE_IND)  || (bk_btype[b] == BTYPE_ICALL);
+
+            wire        p_bim  = bim[p_bim_idx][1];
+            wire [10:0] pr1    = t1[p_idx1];
+            wire        ph1    = t1_v[p_idx1] && (pr1[10:3] == p_tag1);
+            wire        pp1    = pr1[2];
+            wire [10:0] pr2    = t2[p_idx2];
+            wire        ph2    = t2_v[p_idx2] && (pr2[10:3] == p_tag2);
+            wire        pp2    = pr2[2];
+            wire [10:0] pr3    = t3[p_idx3];
+            wire        ph3    = t3_v[p_idx3] && (pr3[10:3] == p_tag3);
+            wire        pp3    = pr3[2];
+
+            assign bk_prov[b]      = ph3 ? 2'd3 : ph2 ? 2'd2 : ph1 ? 2'd1 : 2'd0;
+            assign bk_tage_pred[b] = ph3 ? pp3  : ph2 ? pp2  : ph1 ? pp1  : p_bim;
+            assign bk_alt_pred[b]  = ph3 ? (ph2 ? pp2 : ph1 ? pp1 : p_bim) :
+                                     ph2 ? (ph1 ? pp1 : p_bim) : p_bim;
+
+            assign bk_lp_hit[b]   = lp_v[p_lp_idx] && (lp_tag[p_lp_idx] == p_lp_tag);
+            assign bk_lp_use[b]   = bk_lp_hit[b] && (lp_conf[p_lp_idx] >= 2'd2) && (lp_past[p_lp_idx] >= 8'd2);
+            assign bk_lp_dir[b]   = lp_dir[p_lp_idx];
+            assign bk_lp_siter[b] = lp_siter[p_lp_idx];
+            wire   lp_exit        = (lp_siter[p_lp_idx] == lp_past[p_lp_idx]);
+            wire   lp_pred        = lp_exit ? !lp_dir[p_lp_idx] : lp_dir[p_lp_idx];
+
+            assign bk_dir_tkn[b]  = bk_lp_use[b] ? lp_pred : bk_tage_pred[b];
+            assign bk_taken[b]    = (pred_pc0[1:0] == 2'b00) && bk_hit[b] && (!bk_is_cond[b] || bk_dir_tkn[b]);
+
+            wire [5:0]  ij_idx    = {pred_pc0[7:4], BK} ^ spec_ghr[5:0];
+            wire [29:0] ind_tgt   = ijtc_valid[ij_idx] ? ijtc_tgt[ij_idx] : bk_tgt_hi[b];
+            assign bk_target[b]   = bk_is_ret[b] ? {spec_ras[spec_tos], 2'b00} :
+                                    bk_is_ind[b] ? {ind_tgt, 2'b00} :
+                                                   {bk_tgt_hi[b], 2'b00};
+            assign bk_meta[b]     = {spec_ghr, bk_prov[b], bk_tage_pred[b], bk_alt_pred[b], bk_lp_use[b]};
+
+            // --- Bank-local Update Decode ---
+            wire        u_this    = upd_valid && (u_bank == BK);
+            wire        u_bhit0   = btb_v0[u_btb_idx] && (btb_w0[u_btb_idx][55:33] == u_btb_tag);
+            wire        u_bhit1   = btb_v1[u_btb_idx] && (btb_w1[u_btb_idx][55:33] == u_btb_tag);
+            wire        u_balloc  = !btb_v0[u_btb_idx] ? 1'b0 :
+                                    !btb_v1[u_btb_idx] ? 1'b1 : btb_lru[u_btb_idx];
+
+            wire [1:0]  ub_cur    = bim[u_bim_idx];
+            wire [1:0]  ub_nxt    = upd_taken ? ((ub_cur == 2'b11) ? 2'b11 : (ub_cur + 2'd1)) :
+                                                ((ub_cur == 2'b00) ? 2'b00 : (ub_cur - 2'd1));
+
+            wire [10:0] ur1       = t1[u_idx1];
+            wire        uh1       = t1_v[u_idx1] && (ur1[10:3] == u_tag1);
+            wire [10:0] ur2       = t2[u_idx2];
+            wire        uh2       = t2_v[u_idx2] && (ur2[10:3] == u_tag2);
+            wire [10:0] ur3       = t3[u_idx3];
+            wire        uh3       = t3_v[u_idx3] && (ur3[10:3] == u_tag3);
+
+            wire        ue1       = (u_prov < 2'd1) && (!t1_v[u_idx1] || !t1_u[u_idx1]);
+            wire        ue2       = (u_prov < 2'd2) && (!t2_v[u_idx2] || !t2_u[u_idx2]);
+            wire        ue3       = (u_prov < 2'd3) && (!t3_v[u_idx3] || !t3_u[u_idx3]);
+
+            wire        ul_hit    = lp_v[u_lp_idx] && (lp_tag[u_lp_idx] == u_lp_tag);
+            wire        ul_alloc  = !ul_hit && (!lp_v[u_lp_idx] || (lp_conf[u_lp_idx] == 2'd0));
+            wire        ul_same   = (upd_taken == lp_dir[u_lp_idx]);
+            wire [7:0]  ul_inc    = (lp_aiter[u_lp_idx] == 8'hff) ? 8'hff : (lp_aiter[u_lp_idx] + 8'd1);
+            wire [7:0]  ul_anext  = ul_hit ? (ul_same ? ul_inc : 8'd0) :
+                                    ul_alloc ? 8'd1 : lp_aiter[u_lp_idx];
+
+            wire [7:0]  p_siter_nxt = (pkt_cond_tkn == lp_dir[p_lp_idx]) ?
+                                      ((lp_siter[p_lp_idx] == 8'hff) ? 8'hff : (lp_siter[p_lp_idx] + 8'd1)) :
+                                      8'd0;
+
+            integer k;
+            always @(posedge clk) begin
+                if (reset) begin
+                    btb_v0  <= 32'b0;
+                    btb_v1  <= 32'b0;
+                    btb_lru <= 32'b0;
+                    t1_v    <= 128'b0;
+                    t2_v    <= 128'b0;
+                    t3_v    <= 128'b0;
+                    t1_u    <= 128'b0;
+                    t2_u    <= 128'b0;
+                    t3_u    <= 128'b0;
+                    lp_v    <= 8'b0;
+                    lp_dir  <= 8'b0;
+                    for (k = 0; k < 128; k = k + 1)
+                        bim[k] <= 2'b01;
+                    for (k = 0; k < 8; k = k + 1) begin
+                        lp_tag[k]   <= 10'b0;
+                        lp_past[k]  <= 8'b0;
+                        lp_conf[k]  <= 2'b0;
+                        lp_siter[k] <= 8'b0;
+                        lp_aiter[k] <= 8'b0;
+                    end
+                end else begin
+                    // Loop Predictor speculative iter tracking / recovery
+                    if (recover_flush) begin
+                        for (k = 0; k < 8; k = k + 1)
+                            lp_siter[k] <= (u_this && upd_is_cond && (k[2:0] == u_lp_idx))
+                                           ? ul_anext : lp_aiter[k];
+                    end else if (undo_spec) begin
+                        if (undo_lp_v && (undo_lp_bank == BK))
+                            lp_siter[undo_lp_idx] <= undo_lp_siter;
+                    end else if (pred_fire && pkt_cond_upd && (pkt_cond_bank == BK) && bk_lp_hit[b]) begin
+                        lp_siter[p_lp_idx] <= p_siter_nxt;
+                    end
+
+                    // Architectural bank updates (Bimodal, TAGE, Loop, BTB)
+                    if (u_this) begin
+                        if (upd_is_cond) begin
+                            if (u_prov == 2'd0)
+                                bim[u_bim_idx] <= ub_nxt;
+
+                            if (u_prov == 2'd1 && uh1) begin
+                                t1[u_idx1] <= {u_tag1, sat3_upd(ur1[2:0], upd_taken)};
+                                if (u_prov_pred != u_alt_pred) t1_u[u_idx1] <= !u_tage_mp;
+                            end else if (u_prov == 2'd2 && uh2) begin
+                                t2[u_idx2] <= {u_tag2, sat3_upd(ur2[2:0], upd_taken)};
+                                if (u_prov_pred != u_alt_pred) t2_u[u_idx2] <= !u_tage_mp;
+                            end else if (u_prov == 2'd3 && uh3) begin
+                                t3[u_idx3] <= {u_tag3, sat3_upd(ur3[2:0], upd_taken)};
+                                if (u_prov_pred != u_alt_pred) t3_u[u_idx3] <= !u_tage_mp;
+                            end
+
+                            if (u_need_alloc) begin
+                                if (ue1) begin
+                                    t1_v[u_idx1] <= 1'b1;
+                                    t1_u[u_idx1] <= 1'b0;
+                                    t1[u_idx1]   <= {u_tag1, u_alloc_ctr};
+                                end else if (ue2) begin
+                                    t2_v[u_idx2] <= 1'b1;
+                                    t2_u[u_idx2] <= 1'b0;
+                                    t2[u_idx2]   <= {u_tag2, u_alloc_ctr};
+                                end else if (ue3) begin
+                                    t3_v[u_idx3] <= 1'b1;
+                                    t3_u[u_idx3] <= 1'b0;
+                                    t3[u_idx3]   <= {u_tag3, u_alloc_ctr};
+                                end else begin
+                                    if (u_prov < 2'd1) t1_u[u_idx1] <= 1'b0;
+                                    if (u_prov < 2'd2) t2_u[u_idx2] <= 1'b0;
+                                    if (u_prov < 2'd3) t3_u[u_idx3] <= 1'b0;
+                                end
+                            end
+
+                            // Loop Predictor architectural training
+                            if (ul_hit) begin
+                                lp_aiter[u_lp_idx] <= ul_anext;
+                                if (ul_same) begin
+                                    if (lp_past[u_lp_idx] != 8'd0 && lp_aiter[u_lp_idx] == lp_past[u_lp_idx]) begin
+                                        lp_conf[u_lp_idx] <= 2'd0;
+                                        lp_past[u_lp_idx] <= 8'd0;
+                                    end
+                                end else begin
+                                    if (lp_aiter[u_lp_idx] >= 8'd2) begin
+                                        if (lp_aiter[u_lp_idx] == lp_past[u_lp_idx])
+                                            lp_conf[u_lp_idx] <= (lp_conf[u_lp_idx] == 2'd3) ? 2'd3 : (lp_conf[u_lp_idx] + 2'd1);
+                                        else begin
+                                            lp_past[u_lp_idx] <= lp_aiter[u_lp_idx];
+                                            lp_conf[u_lp_idx] <= 2'd1;
+                                        end
+                                    end else begin
+                                        lp_dir[u_lp_idx]  <= !lp_dir[u_lp_idx];
+                                        lp_conf[u_lp_idx] <= 2'd0;
+                                        lp_past[u_lp_idx] <= 8'd0;
+                                    end
+                                end
+                            end else if (ul_alloc) begin
+                                lp_v[u_lp_idx]     <= 1'b1;
+                                lp_dir[u_lp_idx]   <= upd_taken;
+                                lp_tag[u_lp_idx]   <= u_lp_tag;
+                                lp_past[u_lp_idx]  <= 8'd0;
+                                lp_conf[u_lp_idx]  <= 2'd0;
+                                lp_aiter[u_lp_idx] <= 8'd1;
+                            end
+                        end
+
+                        if (upd_is_br && (upd_target[1:0] == 2'b00)) begin
+                            if (u_bhit0) begin
+                                btb_w0[u_btb_idx]  <= u_entry;
+                                btb_lru[u_btb_idx] <= 1'b1;
+                            end else if (u_bhit1) begin
+                                btb_w1[u_btb_idx]  <= u_entry;
+                                btb_lru[u_btb_idx] <= 1'b0;
+                            end else if (!u_balloc) begin
+                                btb_v0[u_btb_idx]  <= 1'b1;
+                                btb_w0[u_btb_idx]  <= u_entry;
+                                btb_lru[u_btb_idx] <= 1'b1;
+                            end else begin
+                                btb_v1[u_btb_idx]  <= 1'b1;
+                                btb_w1[u_btb_idx]  <= u_entry;
+                                btb_lru[u_btb_idx] <= 1'b0;
+                            end
+                        end else if (!upd_is_br && upd_pred_taken) begin
+                            if (u_bhit0) btb_v0[u_btb_idx] <= 1'b0;
+                            if (u_bhit1) btb_v1[u_btb_idx] <= 1'b0;
+                        end
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // --- Rotate Bank Outputs to Fetch-Order Positions 0..3 (starting at bank0 = pred_pc0[3:2]) ---
+    wire [1:0] b0 = pred_pc0[3:2];
+    wire [1:0] b1 = b0 + 2'd1;
+    wire [1:0] b2 = b0 + 2'd2;
+    wire [1:0] b3 = b0 + 2'd3;
+
+    wire [2:0] max_line_cnt = pred_uncached ? 3'd1 : (3'd4 - {1'b0, b0});
+
+    wire w0_tkn  = bk_taken[b0];
+    wire w1_tkn  = bk_taken[b1];
+    wire w2_tkn  = bk_taken[b2];
+    wire w3_tkn  = bk_taken[b3];
+
+    wire w0_cond = bk_hit[b0] && bk_is_cond[b0];
+    wire w1_cond = bk_hit[b1] && bk_is_cond[b1];
+    wire w2_cond = bk_hit[b2] && bk_is_cond[b2];
+    wire w3_cond = bk_hit[b3] && bk_is_cond[b3];
+    wire w1_spec = w1_cond || (w1_tkn && (bk_is_call[b1] || bk_is_ret[b1]));
+    wire w2_spec = w2_cond || (w2_tkn && (bk_is_call[b2] || bk_is_ret[b2]));
+    wire w3_spec = w3_cond || (w3_tkn && (bk_is_call[b3] || bk_is_ret[b3]));
+
+    // Packet stops AFTER the first taken branch OR BEFORE a 2nd spec-mutating branch
+    // (<= 1 cond branch or call/ret per packet for exact single-cycle GHR/RAS/Loop rollback).
+    wire stop_after_0 = (max_line_cnt == 3'd1) || w0_tkn || (w0_cond && w1_spec);
+    wire seen_c_01    = w0_cond || w1_cond;
+    wire stop_after_1 = (max_line_cnt == 3'd2) || w1_tkn || (seen_c_01 && w2_spec);
+    wire seen_c_012   = seen_c_01 || w2_cond;
+    wire stop_after_2 = (max_line_cnt == 3'd3) || w2_tkn || (seen_c_012 && w3_spec);
+
+    assign pkt_cnt = stop_after_0 ? 3'd1 :
+                     stop_after_1 ? 3'd2 :
+                     stop_after_2 ? 3'd3 : 3'd4;
+
+    wire taken_at_0 = w0_tkn;
+    wire taken_at_1 = !stop_after_0 && w1_tkn;
+    wire taken_at_2 = !stop_after_0 && !stop_after_1 && w2_tkn;
+    wire taken_at_3 = !stop_after_0 && !stop_after_1 && !stop_after_2 && w3_tkn;
+
+    wire [31:0] seq_next_pc = pred_pc0 + {27'b0, pkt_cnt, 2'b00};
+    assign pkt_next_pc = taken_at_0 ? bk_target[b0] :
+                         taken_at_1 ? bk_target[b1] :
+                         taken_at_2 ? bk_target[b2] :
+                         taken_at_3 ? bk_target[b3] : seq_next_pc;
+
+    assign pred0_taken  = w0_tkn;
+    assign pred0_target = bk_target[b0];
+    assign pred0_meta   = bk_meta[b0];
+    assign pred1_taken  = w1_tkn;
+    assign pred1_target = bk_target[b1];
+    assign pred1_meta   = bk_meta[b1];
+    assign pred2_taken  = w2_tkn;
+    assign pred2_target = bk_target[b2];
+    assign pred2_meta   = bk_meta[b2];
+    assign pred3_taken  = w3_tkn;
+    assign pred3_target = bk_target[b3];
+    assign pred3_meta   = bk_meta[b3];
+
+    // Identify the at-most-1 branch in this fetch packet that mutates speculative GHR / RAS / Loop
+    wire cond_at_0 = w0_cond;
+    wire cond_at_1 = !stop_after_0 && w1_cond;
+    wire cond_at_2 = !stop_after_0 && !stop_after_1 && w2_cond;
+    wire cond_at_3 = !stop_after_0 && !stop_after_1 && !stop_after_2 && w3_cond;
+
+    assign pkt_cond_upd  = cond_at_0 || cond_at_1 || cond_at_2 || cond_at_3;
+    assign pkt_cond_bank = cond_at_0 ? b0 : cond_at_1 ? b1 : cond_at_2 ? b2 : b3;
+    assign pkt_cond_tkn  = cond_at_0 ? w0_tkn : cond_at_1 ? w1_tkn : cond_at_2 ? w2_tkn : w3_tkn;
+    wire [1:0] pkt_cond_pos = cond_at_0 ? 2'd0 : cond_at_1 ? 2'd1 : cond_at_2 ? 2'd2 : 2'd3;
+
+    wire [1:0] pkt_tkn_bank = taken_at_0 ? b0 : taken_at_1 ? b1 : taken_at_2 ? b2 : b3;
+    wire [1:0] pkt_tkn_pos  = taken_at_0 ? 2'd0 : taken_at_1 ? 2'd1 : taken_at_2 ? 2'd2 : 2'd3;
+    wire       pkt_any_tkn  = taken_at_0 || taken_at_1 || taken_at_2 || taken_at_3;
+    wire       pkt_ras_call = pkt_any_tkn && bk_is_call[pkt_tkn_bank];
+    wire       pkt_ras_ret  = pkt_any_tkn && bk_is_ret[pkt_tkn_bank];
+    wire [31:0] pkt_call_ret_pc = pred_pc0 + {27'b0, {1'b0, pkt_tkn_pos} + 3'd1, 2'b00};
+
+    // Note: if a packet has a cond branch (NT) AND a later call/ret, both mutate spec state;
+    // recording the EARLIER position (cond_pos if cond else tkn_pos) ensures undo_spec fires
+    // if either was dropped by a partial miss. Wait: if cond was kept (pos < rdata_cnt) and call
+    // was dropped, stop packet before call/ret after cond too so at most 1 spec-mutating branch exists!
+    // Even simpler: stop_after already guarantees taken call/ret is at the END; if we only need
+    // exact rollback, notice if cond_at_0 (NT) and call_at_2 -> call_at_2 is dropped on rdata_cnt==1
+    // (where cond_at_0 IS kept!). To keep 100% exact rollback, stop before any call/ret after a cond branch!
+    assign pkt_has_bpu_upd = pkt_cond_upd || pkt_ras_call || pkt_ras_ret;
+    assign pkt_bpu_pos     = pkt_cond_upd ? pkt_cond_pos : pkt_tkn_pos;
+
+    wire [31:0] upd_pc_p4     = upd_pc + 32'd4;
     wire        arch_push     = upd_valid && ((upd_btype == BTYPE_CALL) || (upd_btype == BTYPE_ICALL));
     wire        arch_pop      = upd_valid && (upd_btype == BTYPE_RET);
     wire [3:0]  arch_tos_next = arch_push ? (arch_tos + 4'd1) :
                                 arch_pop  ? (arch_tos - 4'd1) : arch_tos;
-    wire        recover_flush = pipeline_flush || ex_br_mispred;
-    wire [31:0] ghr_after_p0  = (p0_hit && p0_is_cond) ? {spec_ghr[30:0], pred0_taken} : spec_ghr;
-
-    // Pre-IF speculative loop counter next values (per bank)
-    wire        p0_lp_upd_e = pred_fire && !p0_odd && p0_hit && p0_is_cond && e_lp_hit;
-    wire        p0_lp_upd_o = pred_fire &&  p0_odd && p0_hit && p0_is_cond && o_lp_hit;
-    wire        p1_lp_upd_e = pred_fire2 &&  p0_odd && p1_hit && p1_is_cond && e_lp_hit;
-    wire        p1_lp_upd_o = pred_fire2 && !p0_odd && p1_hit && p1_is_cond && o_lp_hit;
-    wire        e_lp_tkn    = p0_odd ? pred1_taken : pred0_taken;
-    wire        o_lp_tkn    = p0_odd ? pred0_taken : pred1_taken;
-    wire [7:0]  e_siter_nxt = (e_lp_tkn == e_lp_dir) ?
-                              ((e_lp_siter == 8'hff) ? 8'hff : (e_lp_siter + 8'd1)) : 8'd0;
-    wire [7:0]  o_siter_nxt = (o_lp_tkn == o_lp_dir) ?
-                              ((o_lp_siter == 8'hff) ? 8'hff : (o_lp_siter + 8'd1)) : 8'd0;
 
     integer i;
     always @(posedge clk) begin
         if (reset) begin
-            btb_e_v0     <= 64'b0;
-            btb_e_v1     <= 64'b0;
-            btb_e_lru    <= 64'b0;
-            btb_o_v0     <= 64'b0;
-            btb_o_v1     <= 64'b0;
-            btb_o_lru    <= 64'b0;
-            t1_e_v       <= 256'b0;
-            t1_o_v       <= 256'b0;
-            t2_e_v       <= 256'b0;
-            t2_o_v       <= 256'b0;
-            t3_e_v       <= 256'b0;
-            t3_o_v       <= 256'b0;
-            t1_e_u       <= 256'b0;
-            t1_o_u       <= 256'b0;
-            t2_e_u       <= 256'b0;
-            t2_o_u       <= 256'b0;
-            t3_e_u       <= 256'b0;
-            t3_o_u       <= 256'b0;
-            lp_e_v       <= 16'b0;
-            lp_o_v       <= 16'b0;
-            lp_e_dir     <= 16'b0;
-            lp_o_dir     <= 16'b0;
-            undo_lp_v    <= 1'b0;
-            undo_lp_odd  <= 1'b0;
-            undo_lp_idx  <= 4'd0;
-            undo_lp_siter<= 8'd0;
-            ijtc_valid   <= 64'b0;
-            spec_ghr     <= 32'b0;
-            arch_ghr     <= 32'b0;
-            saved_ghr_s0 <= 32'b0;
-            spec_tos     <= 4'd0;
-            arch_tos     <= 4'd0;
-            saved_tos_s0 <= 4'd0;
-            for (i = 0; i < 256; i = i + 1) begin
-                bim_e[i] <= 2'b01;
-                bim_o[i] <= 2'b01;
-            end
+            ijtc_valid    <= 64'b0;
+            spec_ghr      <= 32'b0;
+            arch_ghr      <= 32'b0;
+            saved_ghr     <= 32'b0;
+            spec_tos      <= 4'd0;
+            arch_tos      <= 4'd0;
+            saved_tos     <= 4'd0;
+            undo_lp_v     <= 1'b0;
+            undo_lp_bank  <= 2'd0;
+            undo_lp_idx   <= 3'd0;
+            undo_lp_siter <= 8'd0;
             for (i = 0; i < 16; i = i + 1) begin
-                spec_ras[i]   <= 30'b0;
-                arch_ras[i]   <= 30'b0;
-                lp_e_tag[i]   <= 10'b0;
-                lp_o_tag[i]   <= 10'b0;
-                lp_e_past[i]  <= 8'b0;
-                lp_o_past[i]  <= 8'b0;
-                lp_e_conf[i]  <= 2'b0;
-                lp_o_conf[i]  <= 2'b0;
-                lp_e_siter[i] <= 8'b0;
-                lp_o_siter[i] <= 8'b0;
-                lp_e_aiter[i] <= 8'b0;
-                lp_o_aiter[i] <= 8'b0;
+                spec_ras[i] <= 30'b0;
+                arch_ras[i] <= 30'b0;
             end
         end else begin
-            // --- Architectural GHR update ---
+            // Architectural GHR update
             if (upd_valid && upd_is_cond)
                 arch_ghr <= {arch_ghr[30:0], upd_taken};
 
-            // --- Speculative GHR update / rollback / exact recovery ---
+            // Speculative GHR update / rollback / exact recovery
             if (pipeline_flush) begin
                 spec_ghr <= arch_ghr;
             end else if (ex_br_mispred) begin
                 spec_ghr <= (upd_valid && upd_is_cond) ? {u_pred_ghr[30:0], upd_taken} : u_pred_ghr;
-            end else if (undo_second) begin
-                spec_ghr <= saved_ghr_s0;
+            end else if (undo_spec) begin
+                spec_ghr <= saved_ghr;
             end else if (pred_fire) begin
-                saved_ghr_s0 <= ghr_after_p0;
-                if (pred_fire2)
-                    spec_ghr <= (p1_hit && p1_is_cond) ? {ghr_after_p0[30:0], pred1_taken} : ghr_after_p0;
-                else
-                    spec_ghr <= ghr_after_p0;
+                saved_ghr <= spec_ghr;
+                if (pkt_cond_upd)
+                    spec_ghr <= {spec_ghr[30:0], pkt_cond_tkn};
             end
 
-            // --- Architectural RAS update ---
+            // Loop rollback snapshot
+            if (recover_flush || undo_spec) begin
+                undo_lp_v <= 1'b0;
+            end else if (pred_fire) begin
+                if (pkt_cond_upd && bk_lp_hit[pkt_cond_bank]) begin
+                    undo_lp_v     <= 1'b1;
+                    undo_lp_bank  <= pkt_cond_bank;
+                    undo_lp_idx   <= p_lp_idx;
+                    undo_lp_siter <= bk_lp_siter[pkt_cond_bank];
+                end else begin
+                    undo_lp_v <= 1'b0;
+                end
+            end
+
+            // Architectural RAS update
             if (arch_push) begin
                 arch_ras[arch_tos_next] <= upd_pc_p4[31:2];
                 arch_tos <= arch_tos_next;
@@ -467,262 +556,28 @@ module bpu(
                 arch_tos <= arch_tos_next;
             end
 
-            // --- Speculative RAS update / rollback / exact recovery ---
+            // Speculative RAS update / rollback / exact recovery
             if (recover_flush) begin
                 spec_tos <= arch_tos_next;
                 for (i = 0; i < 16; i = i + 1)
                     spec_ras[i] <= (arch_push && (i[3:0] == arch_tos_next))
                                    ? upd_pc_p4[31:2] : arch_ras[i];
-            end else if (undo_second) begin
-                spec_tos <= saved_tos_s0;
+            end else if (undo_spec) begin
+                spec_tos <= saved_tos;
             end else if (pred_fire) begin
-                saved_tos_s0 <= spec_tos;
-                if (pred_fire2) begin
-                    if (p1_hit && p1_is_call) begin
-                        spec_ras[spec_tos + 4'd1] <= pred_pc1_p4[31:2];
-                        spec_tos <= spec_tos + 4'd1;
-                    end else if (p1_hit && p1_is_ret) begin
-                        spec_tos <= spec_tos - 4'd1;
-                    end
-                end else if (p0_hit) begin
-                    if (p0_is_call) begin
-                        spec_ras[spec_tos + 4'd1] <= pred_pc0_p4[31:2];
-                        spec_tos <= spec_tos + 4'd1;
-                    end else if (p0_is_ret) begin
-                        spec_tos <= spec_tos - 4'd1;
-                    end
+                saved_tos <= spec_tos;
+                if (pkt_ras_call) begin
+                    spec_ras[spec_tos + 4'd1] <= pkt_call_ret_pc[31:2];
+                    spec_tos <= spec_tos + 4'd1;
+                end else if (pkt_ras_ret) begin
+                    spec_tos <= spec_tos - 4'd1;
                 end
             end
 
-            // --- Loop Predictor Speculative Update / Rollback / Exact Recovery ---
-            if (recover_flush) begin
-                undo_lp_v <= 1'b0;
-                for (i = 0; i < 16; i = i + 1) begin
-                    lp_e_siter[i] <= (upd_valid && upd_is_cond && !u_odd && (i[3:0] == u_lp_idx))
-                                     ? u_lp_aiter_next : lp_e_aiter[i];
-                    lp_o_siter[i] <= (upd_valid && upd_is_cond &&  u_odd && (i[3:0] == u_lp_idx))
-                                     ? u_lp_aiter_next : lp_o_aiter[i];
-                end
-            end else if (undo_second) begin
-                undo_lp_v <= 1'b0;
-                if (undo_lp_v) begin
-                    if (undo_lp_odd) lp_o_siter[undo_lp_idx] <= undo_lp_siter;
-                    else             lp_e_siter[undo_lp_idx] <= undo_lp_siter;
-                end
-            end else if (pred_fire) begin
-                if (p0_lp_upd_e || p1_lp_upd_e)
-                    lp_e_siter[e_lp_idx] <= e_siter_nxt;
-                if (p0_lp_upd_o || p1_lp_upd_o)
-                    lp_o_siter[o_lp_idx] <= o_siter_nxt;
-
-                if (p1_lp_upd_e) begin
-                    undo_lp_v     <= 1'b1;
-                    undo_lp_odd   <= 1'b0;
-                    undo_lp_idx   <= e_lp_idx;
-                    undo_lp_siter <= e_lp_siter;
-                end else if (p1_lp_upd_o) begin
-                    undo_lp_v     <= 1'b1;
-                    undo_lp_odd   <= 1'b1;
-                    undo_lp_idx   <= o_lp_idx;
-                    undo_lp_siter <= o_lp_siter;
-                end else begin
-                    undo_lp_v <= 1'b0;
-                end
-            end
-
-            // --- Architectural Direction (Bimodal, 3-Table TAGE, Loop), IJTC & BTB Updates ---
-            if (upd_valid) begin
-                if (upd_is_cond) begin
-                    // 1. Base Bimodal update (when provider was base)
-                    if (u_prov == 2'd0) begin
-                        if (u_odd) bim_o[u_bim_idx] <= u_bim_nxt;
-                        else       bim_e[u_bim_idx] <= u_bim_nxt;
-                    end
-
-                    // 2. TAGE provider counter & usefulness update
-                    if (u_prov == 2'd1 && u_h1) begin
-                        if (u_odd) begin
-                            t1_o[u_idx1] <= {u_tag1, sat3_upd(u_r1[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t1_o_u[u_idx1] <= !u_tage_mispred;
-                        end else begin
-                            t1_e[u_idx1] <= {u_tag1, sat3_upd(u_r1[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t1_e_u[u_idx1] <= !u_tage_mispred;
-                        end
-                    end else if (u_prov == 2'd2 && u_h2) begin
-                        if (u_odd) begin
-                            t2_o[u_idx2] <= {u_tag2, sat3_upd(u_r2[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t2_o_u[u_idx2] <= !u_tage_mispred;
-                        end else begin
-                            t2_e[u_idx2] <= {u_tag2, sat3_upd(u_r2[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t2_e_u[u_idx2] <= !u_tage_mispred;
-                        end
-                    end else if (u_prov == 2'd3 && u_h3) begin
-                        if (u_odd) begin
-                            t3_o[u_idx3] <= {u_tag3, sat3_upd(u_r3[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t3_o_u[u_idx3] <= !u_tage_mispred;
-                        end else begin
-                            t3_e[u_idx3] <= {u_tag3, sat3_upd(u_r3[2:0], upd_taken)};
-                            if (u_prov_pred != u_alt_pred) t3_e_u[u_idx3] <= !u_tage_mispred;
-                        end
-                    end
-
-                    // 3. TAGE allocation / aging on mispredict
-                    if (u_alloc1) begin
-                        if (u_odd) begin
-                            t1_o_v[u_idx1] <= 1'b1;
-                            t1_o_u[u_idx1] <= 1'b0;
-                            t1_o[u_idx1]   <= {u_tag1, u_alloc_ctr};
-                        end else begin
-                            t1_e_v[u_idx1] <= 1'b1;
-                            t1_e_u[u_idx1] <= 1'b0;
-                            t1_e[u_idx1]   <= {u_tag1, u_alloc_ctr};
-                        end
-                    end else if (u_alloc2) begin
-                        if (u_odd) begin
-                            t2_o_v[u_idx2] <= 1'b1;
-                            t2_o_u[u_idx2] <= 1'b0;
-                            t2_o[u_idx2]   <= {u_tag2, u_alloc_ctr};
-                        end else begin
-                            t2_e_v[u_idx2] <= 1'b1;
-                            t2_e_u[u_idx2] <= 1'b0;
-                            t2_e[u_idx2]   <= {u_tag2, u_alloc_ctr};
-                        end
-                    end else if (u_alloc3) begin
-                        if (u_odd) begin
-                            t3_o_v[u_idx3] <= 1'b1;
-                            t3_o_u[u_idx3] <= 1'b0;
-                            t3_o[u_idx3]   <= {u_tag3, u_alloc_ctr};
-                        end else begin
-                            t3_e_v[u_idx3] <= 1'b1;
-                            t3_e_u[u_idx3] <= 1'b0;
-                            t3_e[u_idx3]   <= {u_tag3, u_alloc_ctr};
-                        end
-                    end else if (u_age_longer) begin
-                        if (u_odd) begin
-                            if (u_prov < 2'd1) t1_o_u[u_idx1] <= 1'b0;
-                            if (u_prov < 2'd2) t2_o_u[u_idx2] <= 1'b0;
-                            if (u_prov < 2'd3) t3_o_u[u_idx3] <= 1'b0;
-                        end else begin
-                            if (u_prov < 2'd1) t1_e_u[u_idx1] <= 1'b0;
-                            if (u_prov < 2'd2) t2_e_u[u_idx2] <= 1'b0;
-                            if (u_prov < 2'd3) t3_e_u[u_idx3] <= 1'b0;
-                        end
-                    end
-
-                    // 4. Loop Predictor architectural training
-                    if (u_lp_hit) begin
-                        if (u_odd) begin
-                            lp_o_aiter[u_lp_idx] <= u_lp_aiter_next;
-                            if (u_lp_same_dir) begin
-                                if (u_lp_past != 8'd0 && u_lp_aiter == u_lp_past) begin
-                                    lp_o_conf[u_lp_idx] <= 2'd0;
-                                    lp_o_past[u_lp_idx] <= 8'd0;
-                                end
-                            end else begin
-                                if (u_lp_aiter >= 8'd2) begin
-                                    if (u_lp_aiter == u_lp_past)
-                                        lp_o_conf[u_lp_idx] <= (u_lp_conf == 2'd3) ? 2'd3 : (u_lp_conf + 2'd1);
-                                    else begin
-                                        lp_o_past[u_lp_idx] <= u_lp_aiter;
-                                        lp_o_conf[u_lp_idx] <= 2'd1;
-                                    end
-                                end else begin
-                                    lp_o_dir[u_lp_idx]  <= !u_lp_dir;
-                                    lp_o_conf[u_lp_idx] <= 2'd0;
-                                    lp_o_past[u_lp_idx] <= 8'd0;
-                                end
-                            end
-                        end else begin
-                            lp_e_aiter[u_lp_idx] <= u_lp_aiter_next;
-                            if (u_lp_same_dir) begin
-                                if (u_lp_past != 8'd0 && u_lp_aiter == u_lp_past) begin
-                                    lp_e_conf[u_lp_idx] <= 2'd0;
-                                    lp_e_past[u_lp_idx] <= 8'd0;
-                                end
-                            end else begin
-                                if (u_lp_aiter >= 8'd2) begin
-                                    if (u_lp_aiter == u_lp_past)
-                                        lp_e_conf[u_lp_idx] <= (u_lp_conf == 2'd3) ? 2'd3 : (u_lp_conf + 2'd1);
-                                    else begin
-                                        lp_e_past[u_lp_idx] <= u_lp_aiter;
-                                        lp_e_conf[u_lp_idx] <= 2'd1;
-                                    end
-                                end else begin
-                                    lp_e_dir[u_lp_idx]  <= !u_lp_dir;
-                                    lp_e_conf[u_lp_idx] <= 2'd0;
-                                    lp_e_past[u_lp_idx] <= 8'd0;
-                                end
-                            end
-                        end
-                    end else if (u_lp_alloc) begin
-                        if (u_odd) begin
-                            lp_o_v[u_lp_idx]     <= 1'b1;
-                            lp_o_dir[u_lp_idx]   <= upd_taken;
-                            lp_o_tag[u_lp_idx]   <= u_lp_tag;
-                            lp_o_past[u_lp_idx]  <= 8'd0;
-                            lp_o_conf[u_lp_idx]  <= 2'd0;
-                            lp_o_aiter[u_lp_idx] <= 8'd1;
-                        end else begin
-                            lp_e_v[u_lp_idx]     <= 1'b1;
-                            lp_e_dir[u_lp_idx]   <= upd_taken;
-                            lp_e_tag[u_lp_idx]   <= u_lp_tag;
-                            lp_e_past[u_lp_idx]  <= 8'd0;
-                            lp_e_conf[u_lp_idx]  <= 2'd0;
-                            lp_e_aiter[u_lp_idx] <= 8'd1;
-                        end
-                    end
-                end
-
-                // 5. IJTC update
-                if (u_is_ind && (upd_target[1:0] == 2'b00)) begin
-                    ijtc_valid[u_ijtc_idx] <= 1'b1;
-                    ijtc_tgt[u_ijtc_idx]   <= upd_target[31:2];
-                end
-
-                // 6. Banked BTB update
-                if (upd_is_br && (upd_target[1:0] == 2'b00)) begin
-                    if (!u_odd) begin
-                        if (u_e_hit0) begin
-                            btb_e_w0[u_btb_idx]  <= u_entry;
-                            btb_e_lru[u_btb_idx] <= 1'b1;
-                        end else if (u_e_hit1) begin
-                            btb_e_w1[u_btb_idx]  <= u_entry;
-                            btb_e_lru[u_btb_idx] <= 1'b0;
-                        end else if (!u_e_alloc) begin
-                            btb_e_v0[u_btb_idx]  <= 1'b1;
-                            btb_e_w0[u_btb_idx]  <= u_entry;
-                            btb_e_lru[u_btb_idx] <= 1'b1;
-                        end else begin
-                            btb_e_v1[u_btb_idx]  <= 1'b1;
-                            btb_e_w1[u_btb_idx]  <= u_entry;
-                            btb_e_lru[u_btb_idx] <= 1'b0;
-                        end
-                    end else begin
-                        if (u_o_hit0) begin
-                            btb_o_w0[u_btb_idx]  <= u_entry;
-                            btb_o_lru[u_btb_idx] <= 1'b1;
-                        end else if (u_o_hit1) begin
-                            btb_o_w1[u_btb_idx]  <= u_entry;
-                            btb_o_lru[u_btb_idx] <= 1'b0;
-                        end else if (!u_o_alloc) begin
-                            btb_o_v0[u_btb_idx]  <= 1'b1;
-                            btb_o_w0[u_btb_idx]  <= u_entry;
-                            btb_o_lru[u_btb_idx] <= 1'b1;
-                        end else begin
-                            btb_o_v1[u_btb_idx]  <= 1'b1;
-                            btb_o_w1[u_btb_idx]  <= u_entry;
-                            btb_o_lru[u_btb_idx] <= 1'b0;
-                        end
-                    end
-                end else if (!upd_is_br && upd_pred_taken) begin
-                    if (!u_odd) begin
-                        if (u_e_hit0) btb_e_v0[u_btb_idx] <= 1'b0;
-                        if (u_e_hit1) btb_e_v1[u_btb_idx] <= 1'b0;
-                    end else begin
-                        if (u_o_hit0) btb_o_v0[u_btb_idx] <= 1'b0;
-                        if (u_o_hit1) btb_o_v1[u_btb_idx] <= 1'b0;
-                    end
-                end
+            // IJTC architectural update
+            if (upd_valid && u_is_ind && (upd_target[1:0] == 2'b00)) begin
+                ijtc_valid[u_ijtc_idx] <= 1'b1;
+                ijtc_tgt[u_ijtc_idx]   <= upd_target[31:2];
             end
         end
     end

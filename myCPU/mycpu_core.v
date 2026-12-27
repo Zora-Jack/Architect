@@ -14,8 +14,10 @@ module mycpu_core(
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
-    input  wire        inst_sram_rdata2_valid,
+    input  wire [2:0]  inst_sram_rdata_cnt,
     input  wire [31:0] inst_sram_rdata2,
+    input  wire [31:0] inst_sram_rdata3,
+    input  wire [31:0] inst_sram_rdata4,
     // data sram interface
     output wire        data_sram_req,
     output wire        data_sram_wr,
@@ -38,15 +40,24 @@ reg reset;
 always @(posedge clk) reset <= ~resetn;
 
 // BPU <-> IF / EX / MEM signals (EX E1 and MEM E2 branch updates are mutually exclusive)
+wire [2:0]  pkt_cnt;
+wire [31:0] pkt_next_pc;
+wire        pkt_has_bpu_upd;
+wire [1:0]  pkt_bpu_pos;
 wire        pred0_taken;
 wire [31:0] pred0_target;
 wire [36:0] pred0_meta;
 wire        pred1_taken;
 wire [31:0] pred1_target;
 wire [36:0] pred1_meta;
+wire        pred2_taken;
+wire [31:0] pred2_target;
+wire [36:0] pred2_meta;
+wire        pred3_taken;
+wire [31:0] pred3_target;
+wire [36:0] pred3_meta;
 wire        bpu_pred_fire;
-wire        bpu_pred_fire2;
-wire        bpu_undo_second;
+wire        bpu_undo_spec;
 wire        ex_br_mispred;
 wire [31:0] ex_br_redirect_pc;
 wire        ex_bpu_upd_valid;
@@ -448,16 +459,26 @@ bpu u_bpu (
     .reset         (reset              ),
     .pred_pc0      (fetch_vaddr        ),
     .pred_fire     (bpu_pred_fire      ),
-    .pred_fire2    (bpu_pred_fire2     ),
-    .undo_second   (bpu_undo_second    ),
+    .pred_uncached (inst_uncached      ),
+    .undo_spec     (bpu_undo_spec      ),
     .pipeline_flush(pipeline_flush     ),
     .ex_br_mispred (br_mispred_any     ),
+    .pkt_cnt       (pkt_cnt            ),
+    .pkt_next_pc   (pkt_next_pc        ),
+    .pkt_has_bpu_upd(pkt_has_bpu_upd   ),
+    .pkt_bpu_pos   (pkt_bpu_pos        ),
     .pred0_taken   (pred0_taken        ),
     .pred0_target  (pred0_target       ),
     .pred0_meta    (pred0_meta         ),
     .pred1_taken   (pred1_taken        ),
     .pred1_target  (pred1_target       ),
     .pred1_meta    (pred1_meta         ),
+    .pred2_taken   (pred2_taken        ),
+    .pred2_target  (pred2_target       ),
+    .pred2_meta    (pred2_meta         ),
+    .pred3_taken   (pred3_taken        ),
+    .pred3_target  (pred3_target       ),
+    .pred3_meta    (pred3_meta         ),
     .upd_valid     (bpu_upd_valid_any  ),
     .upd_pc        (bpu_upd_pc_any     ),
     .upd_is_br     (bpu_upd_is_br_any  ),
@@ -479,14 +500,26 @@ if_stage u_if_stage (
     .inst_sram_addr_ok     (inst_sram_addr_ok     ),
     .inst_sram_data_ok     (inst_sram_data_ok     ),
     .inst_sram_rdata       (inst_sram_rdata       ),
-    .inst_sram_rdata2_valid(inst_sram_rdata2_valid),
+    .inst_sram_rdata_cnt   (inst_sram_rdata_cnt   ),
     .inst_sram_rdata2      (inst_sram_rdata2      ),
+    .inst_sram_rdata3      (inst_sram_rdata3      ),
+    .inst_sram_rdata4      (inst_sram_rdata4      ),
+    .pkt_cnt               (pkt_cnt               ),
+    .pkt_next_pc           (pkt_next_pc           ),
+    .pkt_has_bpu_upd       (pkt_has_bpu_upd       ),
+    .pkt_bpu_pos           (pkt_bpu_pos           ),
     .pred0_taken           (pred0_taken           ),
     .pred0_target          (pred0_target          ),
     .pred0_meta            (pred0_meta            ),
     .pred1_taken           (pred1_taken           ),
     .pred1_target          (pred1_target          ),
     .pred1_meta            (pred1_meta            ),
+    .pred2_taken           (pred2_taken           ),
+    .pred2_target          (pred2_target          ),
+    .pred2_meta            (pred2_meta            ),
+    .pred3_taken           (pred3_taken           ),
+    .pred3_target          (pred3_target          ),
+    .pred3_meta            (pred3_meta            ),
     .ex_br_mispred         (br_mispred_any        ),
     .ex_br_redirect_pc     (br_redirect_any       ),
     .pipeline_flush        (pipeline_flush        ),
@@ -514,8 +547,7 @@ if_stage u_if_stage (
     .ib_pred1_meta         (ib_pred1_meta         ),
     .ib_fault1             (ib_fault1             ),
     .bpu_pred_fire         (bpu_pred_fire         ),
-    .bpu_pred_fire2        (bpu_pred_fire2        ),
-    .bpu_undo_second       (bpu_undo_second       )
+    .bpu_undo_spec         (bpu_undo_spec         )
 );
 
 id_stage u_id_stage (
