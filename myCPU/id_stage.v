@@ -44,8 +44,15 @@ module id_stage(
     input  wire        if_to_id_ppi,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
-    output wire        br_taken,
-    output wire [31:0] br_target,
+    input  wire        if_to_id_pred_taken,
+    input  wire [31:0] if_to_id_pred_target,
+    input  wire        ex_br_mispred,
+    output wire [5:0]  id_br_type,
+    output wire        id_br_uncond,
+    output wire [31:0] id_br_base,
+    output wire [31:0] id_br_offs,
+    output reg         id_pred_taken,
+    output reg  [31:0] id_pred_target,
     output wire [11:0] alu_op,
     output wire [2:0]  mul_op,
     output wire [3:0]  div_op,
@@ -98,8 +105,6 @@ wire [31:0] rj_value;
 wire [31:0] imm;
 wire [31:0] br_offs;
 wire [31:0] jirl_offs;
-wire [31:0] br_rj_value;
-wire [31:0] br_rkd_value;
 wire [5:0]  op_31_26;
 wire [3:0]  op_25_22;
 wire [1:0]  op_21_20;
@@ -168,7 +173,6 @@ wire        inst_alu_rr;
 wire        inst_alu_ri;
 wire        inst_upper_imm;
 wire        inst_valid_decode;
-wire        br_load_wait;
 wire        inst_csrrd;
 wire        inst_csrwr;
 wire        inst_csrxchg;
@@ -218,11 +222,6 @@ wire        rkd_sel_wb;
 wire        rkd_sel_rf;
 reg [31:0] if_id_inst;
 reg        if_id_valid;
-wire        rj_eq_rd;
-wire        rj_l_rd;
-wire        rj_ge_rd;
-wire        rj_lu_rd;
-wire        rj_geu_rd;
 
 // 控制中断状态的 CSR 提交后，下一条指令才采样中断请求。
 function irq_control_csr;
@@ -236,7 +235,8 @@ endfunction
 assign Inst            = if_id_inst;
 always @(posedge clk) begin
     if (reset || fetch_redirect) begin
-        if_id_valid <= 1'b0;
+        if_id_valid   <= 1'b0;
+        id_pred_taken <= 1'b0;
         id_adef <= 1'b0;
         id_tlbr <= 1'b0;
         id_pif  <= 1'b0;
@@ -245,14 +245,17 @@ always @(posedge clk) begin
     else if (id_allowin) begin
         if_id_valid <= if_to_id_valid;
         if (if_to_id_valid) begin
-            pc_reg     <= if_to_id_pc;
-            if_id_inst <= if_to_id_inst;
-            id_adef    <= if_to_id_adef;
-            id_tlbr    <= if_to_id_tlbr;
-            id_pif     <= if_to_id_pif;
-            id_ppi     <= if_to_id_ppi;
+            pc_reg         <= if_to_id_pc;
+            if_id_inst     <= if_to_id_inst;
+            id_pred_taken  <= if_to_id_pred_taken;
+            id_pred_target <= if_to_id_pred_target;
+            id_adef        <= if_to_id_adef;
+            id_tlbr        <= if_to_id_tlbr;
+            id_pif         <= if_to_id_pif;
+            id_ppi         <= if_to_id_ppi;
         end
         else begin
+            id_pred_taken <= 1'b0;
             id_adef <= 1'b0;
             id_tlbr <= 1'b0;
             id_pif  <= 1'b0;
@@ -262,8 +265,8 @@ always @(posedge clk) begin
 end
 
 assign id_ready_go = id_refetch||(!(stall_ex && (id_ex_res_from_mem||id_ex_is_mul))
-                     && !mem_load_wait && !br_load_wait && !csr_result_wait && !irq_csr_wait);
-assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush;
+                     && !mem_load_wait && !csr_result_wait && !irq_csr_wait);
+assign id_to_ex_valid = if_id_valid && id_ready_go && !pipeline_flush && !ex_br_mispred;
 
 assign id_allowin = (id_ready_go && ex_allowin) || !if_id_valid;
 assign op_31_26  = Inst[31:26];
@@ -504,10 +507,6 @@ regfile u_regfile(
     );
 
 // Resolve forwarding priority before selecting the data.
-assign br_load_wait =
-    (inst_cond_br || inst_jirl) && ex_mem_res_from_mem &&
-    ((forward_mem_rj  && !forward_ex_rj) ||
-     (forward_mem_rkd && !forward_ex_rkd));
 assign rj_sel_ex_div =
     forward_ex_rj && id_ex_is_div;
 assign rj_sel_ex_alu =
@@ -551,43 +550,10 @@ assign rkd_value =
   | ({32{rkd_sel_wb}}     & wb_result)
   | ({32{rkd_sel_rf}}     & rf_rdata2);
 
-assign br_rj_value =
-    ({32{rj_sel_ex_div}} & div_result)
-  | ({32{rj_sel_ex_alu}} & ex_forward_result)
-  | ({32{rj_sel_mem && !ex_mem_res_from_mem}}
-        & ex_mem_op_result)
-  | ({32{rj_sel_wb}} & wb_result)
-  | ({32{rj_sel_rf}} & rf_rdata1);
-
-assign br_rkd_value =
-    ({32{rkd_sel_ex_div}} & div_result)
-  | ({32{rkd_sel_ex_alu}} & ex_forward_result)
-  | ({32{rkd_sel_mem && !ex_mem_res_from_mem}}
-        & ex_mem_op_result)
-  | ({32{rkd_sel_wb}} & wb_result)
-  | ({32{rkd_sel_rf}} & rf_rdata2);
-
-assign rj_eq_rd = (br_rj_value == br_rkd_value);
-assign rj_lu_rd = (br_rj_value < br_rkd_value);
-// Signed ordering differs from unsigned ordering only when signs differ.
-assign rj_l_rd = (br_rj_value[31] ^ br_rkd_value[31])
-              ? br_rj_value[31]
-              : rj_lu_rd;
-assign rj_ge_rd  = ~rj_l_rd;
-assign rj_geu_rd = ~rj_lu_rd;
-assign br_taken = (inst_beq && rj_eq_rd
-                   || inst_bne  && !rj_eq_rd
-                   || inst_blt  &&  rj_l_rd
-                   || inst_bge  &&  rj_ge_rd
-                   || inst_bltu &&  rj_lu_rd
-                   || inst_bgeu &&  rj_geu_rd
-                   || inst_jirl
-                   || inst_bl
-                   || inst_b
-) && id_to_ex_valid && ex_allowin && !id_exception && !id_refetch;
-assign br_target = (inst_cond_br | inst_bl | inst_b)
-                 ? (pc_reg + br_offs)
-                 : (br_rj_value + jirl_offs);
+assign id_br_type   = {inst_bgeu, inst_bltu, inst_bge, inst_blt, inst_bne, inst_beq};
+assign id_br_uncond = inst_b | inst_bl | inst_jirl;
+assign id_br_base   = inst_jirl ? rj_value : pc_reg;
+assign id_br_offs   = inst_jirl ? jirl_offs : br_offs;
 
 assign alu_src1 = src1_is_pc  ? pc_reg[31:0] : rj_value;
 assign alu_src2 = src2_is_imm ? imm : rkd_value;

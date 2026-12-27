@@ -39,6 +39,12 @@ module ex_stage(
     input  wire [32:0] div_src1,
     input  wire [32:0] div_src2,
     input  wire [31:0] pc_reg,
+    input  wire [5:0]  id_br_type,
+    input  wire        id_br_uncond,
+    input  wire [31:0] id_br_base,
+    input  wire [31:0] id_br_offs,
+    input  wire        id_pred_taken,
+    input  wire [31:0] id_pred_target,
     input  wire [3:0]  mem_we_loc,
     input  wire        mem_signed,
     input  wire [3:0]  mem_re_loc,
@@ -93,7 +99,17 @@ module ex_stage(
     output reg        id_ex_tlbsrch,
     output reg        id_ex_invtlb,
     output reg        id_ex_tlbfill,
-    output reg        id_ex_tlbrd
+    output reg        id_ex_tlbrd,
+    output wire       ex_br_mispred,
+    output wire [31:0] ex_br_redirect_pc,
+    output wire       bpu_upd_valid,
+    output wire [31:0] bpu_upd_pc,
+    output wire       bpu_upd_is_br,
+    output wire       bpu_upd_is_cond,
+    output wire       bpu_upd_is_uncond,
+    output wire       bpu_upd_taken,
+    output wire [31:0] bpu_upd_target,
+    output wire       bpu_upd_pred_taken
 );
 
 wire        ex_store_allowed;
@@ -122,6 +138,12 @@ reg [3:0]  id_ex_mem_we;
 reg [31:0] id_ex_rkd_value;
 reg        id_ex_is_counter;
 reg [31:0] id_ex_counter_value;
+reg [5:0]  id_ex_br_type;
+reg        id_ex_br_uncond;
+reg [31:0] id_ex_br_base;
+reg [31:0] id_ex_br_offs;
+reg        id_ex_pred_taken;
+reg [31:0] id_ex_pred_target;
 wire        div_start;
 wire        div_done;
 wire        div_wait;
@@ -166,6 +188,12 @@ always @(posedge clk) begin
         id_ex_gr_we <= gr_we;
         id_ex_dest <= dest;
         id_ex_pc <= pc_reg;
+        id_ex_br_type <= id_br_type;
+        id_ex_br_uncond <= id_br_uncond;
+        id_ex_br_base <= id_br_base;
+        id_ex_br_offs <= id_br_offs;
+        id_ex_pred_taken <= id_pred_taken;
+        id_ex_pred_target <= id_pred_target;
         id_ex_mul_op <= mul_op;
         id_ex_mul_src1 <= mul_src1;
         id_ex_mul_src2 <= mul_src2;
@@ -177,6 +205,7 @@ always @(posedge clk) begin
     end
     if (reset || pipeline_flush) begin
         id_ex_valid <= 1'b0;
+        id_ex_pred_taken <= 1'b0;
     end
     else if (ex_allowin)begin
             id_ex_valid <= id_to_ex_valid;
@@ -298,4 +327,38 @@ assign ex_invtlb_asid = id_ex_alu_src1[9:0];
 assign ex_invtlb_vppn = id_ex_rkd_value[31:13];
 assign ex_invtlb_op = id_ex_invtlb_op;
 assign ex_invtlb_valid = id_ex_invtlb && ex_to_mem_valid && mem_allowin && !reset && !ex_exception && !id_ex_refetch && !mem_redirect_pending;
+
+// EX-stage branch resolution and prediction verification
+wire ex_br_eq  = (id_ex_alu_src1 == id_ex_rkd_value);
+wire ex_br_ltu = (id_ex_alu_src1 <  id_ex_rkd_value);
+wire ex_br_lt  = (id_ex_alu_src1[31] ^ id_ex_rkd_value[31]) ? id_ex_alu_src1[31] : ex_br_ltu;
+wire ex_cond_taken = (id_ex_br_type[0] &&  ex_br_eq)  ||
+                     (id_ex_br_type[1] && !ex_br_eq)  ||
+                     (id_ex_br_type[2] &&  ex_br_lt)  ||
+                     (id_ex_br_type[3] && !ex_br_lt)  ||
+                     (id_ex_br_type[4] &&  ex_br_ltu) ||
+                     (id_ex_br_type[5] && !ex_br_ltu);
+wire ex_is_cond_br   = |id_ex_br_type;
+wire ex_is_br        = ex_is_cond_br || id_ex_br_uncond;
+wire ex_actual_taken = id_ex_br_uncond || ex_cond_taken;
+wire [31:0] ex_taken_target  = id_ex_br_base + id_ex_br_offs;
+wire [31:0] ex_fallthrough   = id_ex_pc + 32'd4;
+wire [31:0] ex_actual_target = ex_actual_taken ? ex_taken_target : ex_fallthrough;
+
+wire ex_commit_ok = id_ex_valid && ex_ready_go && mem_allowin
+                    && !pipeline_flush && !mem_redirect_pending
+                    && !ex_exception && !id_ex_refetch;
+wire ex_mispred_dir = (ex_actual_taken != id_ex_pred_taken);
+wire ex_mispred_tgt = ex_actual_taken && (ex_actual_target != id_ex_pred_target);
+
+assign ex_br_mispred      = ex_commit_ok && (ex_mispred_dir || ex_mispred_tgt);
+assign ex_br_redirect_pc  = ex_actual_target;
+assign bpu_upd_valid      = ex_commit_ok && (ex_is_br || id_ex_pred_taken);
+assign bpu_upd_pc         = id_ex_pc;
+assign bpu_upd_is_br      = ex_is_br;
+assign bpu_upd_is_cond    = ex_is_cond_br;
+assign bpu_upd_is_uncond  = id_ex_br_uncond;
+assign bpu_upd_taken      = ex_actual_taken;
+assign bpu_upd_target     = ex_actual_target;
+assign bpu_upd_pred_taken = id_ex_pred_taken;
 endmodule

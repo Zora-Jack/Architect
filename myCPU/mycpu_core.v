@@ -34,8 +34,26 @@ reg         reset;
 always @(posedge clk) reset <= ~resetn;
 
 // Named connections carry handshakes, operands, forwarding data and redirects.
-wire        br_taken;
-wire [31:0] br_target;
+wire        pred_taken;
+wire [31:0] pred_target;
+wire        if_to_id_pred_taken;
+wire [31:0] if_to_id_pred_target;
+wire [5:0]  id_br_type;
+wire        id_br_uncond;
+wire [31:0] id_br_base;
+wire [31:0] id_br_offs;
+wire        id_pred_taken;
+wire [31:0] id_pred_target;
+wire        ex_br_mispred;
+wire [31:0] ex_br_redirect_pc;
+wire        bpu_upd_valid;
+wire [31:0] bpu_upd_pc;
+wire        bpu_upd_is_br;
+wire        bpu_upd_is_cond;
+wire        bpu_upd_is_uncond;
+wire        bpu_upd_taken;
+wire [31:0] bpu_upd_target;
+wire        bpu_upd_pred_taken;
 wire [11:0] alu_op;
 wire [2:0]  mul_op;
 wire [3:0]  div_op;
@@ -289,6 +307,22 @@ assign inst_sram_addr = direct_addr_mode ? fetch_vaddr :
 assign data_sram_addr = direct_addr_mode ? data_vaddr :
                         data_dmw_hit ? data_dmw_paddr : data_tlb_paddr;
 
+bpu u_bpu (
+    .clk           (clk               ),
+    .reset         (reset             ),
+    .pred_pc       (fetch_vaddr       ),
+    .pred_taken    (pred_taken        ),
+    .pred_target   (pred_target       ),
+    .upd_valid     (bpu_upd_valid     ),
+    .upd_pc        (bpu_upd_pc        ),
+    .upd_is_br     (bpu_upd_is_br     ),
+    .upd_is_cond   (bpu_upd_is_cond   ),
+    .upd_is_uncond (bpu_upd_is_uncond ),
+    .upd_taken     (bpu_upd_taken     ),
+    .upd_target    (bpu_upd_target    ),
+    .upd_pred_taken(bpu_upd_pred_taken)
+);
+
 if_stage u_if_stage (
     .fetch_tlb_miss(fetch_tlb_miss),
     .fetch_page_invalid(fetch_page_invalid),
@@ -301,8 +335,10 @@ if_stage u_if_stage (
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
     .inst_sram_rdata(inst_sram_rdata),
-    .br_taken(br_taken),
-    .br_target(br_target),
+    .pred_taken(pred_taken),
+    .pred_target(pred_target),
+    .ex_br_mispred(ex_br_mispred),
+    .ex_br_redirect_pc(ex_br_redirect_pc),
     .pipeline_flush(pipeline_flush),
     .redirect_pc(redirect_pc),
     .id_allowin(id_allowin),
@@ -317,7 +353,9 @@ if_stage u_if_stage (
     .if_to_id_valid(if_to_id_valid),
     .if_to_id_adef(if_to_id_adef),
     .if_to_id_pc(if_to_id_pc),
-    .if_to_id_inst(if_to_id_inst)
+    .if_to_id_inst(if_to_id_inst),
+    .if_to_id_pred_taken(if_to_id_pred_taken),
+    .if_to_id_pred_target(if_to_id_pred_target)
 );
 
 id_stage u_id_stage (
@@ -365,8 +403,15 @@ id_stage u_id_stage (
     .if_to_id_adef(if_to_id_adef),
     .if_to_id_pc(if_to_id_pc),
     .if_to_id_inst(if_to_id_inst),
-    .br_taken(br_taken),
-    .br_target(br_target),
+    .if_to_id_pred_taken(if_to_id_pred_taken),
+    .if_to_id_pred_target(if_to_id_pred_target),
+    .ex_br_mispred(ex_br_mispred),
+    .id_br_type(id_br_type),
+    .id_br_uncond(id_br_uncond),
+    .id_br_base(id_br_base),
+    .id_br_offs(id_br_offs),
+    .id_pred_taken(id_pred_taken),
+    .id_pred_target(id_pred_target),
     .alu_op(alu_op),
     .mul_op(mul_op),
     .div_op(div_op),
@@ -464,6 +509,12 @@ ex_stage u_ex_stage (
     .div_src1(div_src1),
     .div_src2(div_src2),
     .pc_reg(pc_reg),
+    .id_br_type(id_br_type),
+    .id_br_uncond(id_br_uncond),
+    .id_br_base(id_br_base),
+    .id_br_offs(id_br_offs),
+    .id_pred_taken(id_pred_taken),
+    .id_pred_target(id_pred_target),
     .mem_we_loc(mem_we_loc),
     .mem_signed(mem_signed),
     .mem_re_loc(mem_re_loc),
@@ -504,7 +555,17 @@ ex_stage u_ex_stage (
     .id_ex_exception(id_ex_exception),
     .id_ex_ecode(id_ex_ecode),
     .id_ex_mem_signed(id_ex_mem_signed),
-    .id_ex_mem_re_loc(id_ex_mem_re_loc)
+    .id_ex_mem_re_loc(id_ex_mem_re_loc),
+    .ex_br_mispred(ex_br_mispred),
+    .ex_br_redirect_pc(ex_br_redirect_pc),
+    .bpu_upd_valid(bpu_upd_valid),
+    .bpu_upd_pc(bpu_upd_pc),
+    .bpu_upd_is_br(bpu_upd_is_br),
+    .bpu_upd_is_cond(bpu_upd_is_cond),
+    .bpu_upd_is_uncond(bpu_upd_is_uncond),
+    .bpu_upd_taken(bpu_upd_taken),
+    .bpu_upd_target(bpu_upd_target),
+    .bpu_upd_pred_taken(bpu_upd_pred_taken)
 );
 
 mem_stage u_mem_stage (

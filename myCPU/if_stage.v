@@ -8,8 +8,10 @@ module if_stage(
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
-    input  wire        br_taken,
-    input  wire [31:0] br_target,
+    input  wire        pred_taken,
+    input  wire [31:0] pred_target,
+    input  wire        ex_br_mispred,
+    input  wire [31:0] ex_br_redirect_pc,
     input  wire        pipeline_flush,
     input  wire [31:0] redirect_pc,
     input  wire        id_allowin,
@@ -27,7 +29,9 @@ module if_stage(
     output wire        if_to_id_pif,
     output wire        if_to_id_ppi,
     output wire [31:0] if_to_id_pc,
-    output wire [31:0] if_to_id_inst
+    output wire [31:0] if_to_id_inst,
+    output wire        if_to_id_pred_taken,
+    output wire [31:0] if_to_id_pred_target
 );
 
 reg [31:0] pc;
@@ -37,8 +41,12 @@ wire        fetch_can_issue;
 wire        inst_addr_fire;
 reg        fetch_discard;
 reg [31:0] fetch_pc;
+reg        fetch_pred_taken;
+reg [31:0] fetch_pred_target;
 reg [31:0] fetch_buf_inst;
 reg [31:0] fetch_buf_pc;
+reg        fetch_buf_pred_taken;
+reg [31:0] fetch_buf_pred_target;
 reg        fetch_adef;
 reg        fetch_buf_adef;
 reg        fetch_tlbr;
@@ -73,7 +81,7 @@ assign inst_sram_wstrb = 4'b0000;
 assign fetch_vaddr = pc;
 assign inst_sram_wdata = 32'b0;
 assign inst_addr_fire  = inst_sram_req && inst_sram_addr_ok;
-assign fetch_redirect = pipeline_flush || br_taken;
+assign fetch_redirect = pipeline_flush || ex_br_mispred;
 assign fetch_ready_go = !fetch_discard && (fetch_fault || fetch_buf_valid || inst_sram_data_ok);
 
 assign fetch_allowin  = !fetch_pending || (fetch_ready_go && id_allowin);
@@ -81,34 +89,38 @@ assign fetch_can_issue = !reset && !stall && !fetch_redirect
                             && !fetch_discard && fetch_allowin;
 always @(posedge clk) begin
     if (reset) begin
-        pc            <= 32'h1c000000;
-        fetch_pending <= 1'b0;
-        fetch_pc      <= 32'b0;
-        fetch_adef    <= 1'b0;
-        fetch_tlbr    <= 1'b0;
-        fetch_pif     <= 1'b0;
-        fetch_ppi     <= 1'b0;
-        fetch_discard <= 1'b0;
+        pc                <= 32'h1c000000;
+        fetch_pending     <= 1'b0;
+        fetch_pc          <= 32'b0;
+        fetch_pred_taken  <= 1'b0;
+        fetch_pred_target <= 32'b0;
+        fetch_adef        <= 1'b0;
+        fetch_tlbr        <= 1'b0;
+        fetch_pif         <= 1'b0;
+        fetch_ppi         <= 1'b0;
+        fetch_discard     <= 1'b0;
     end
     else begin
         if (pipeline_flush)
             pc <= redirect_pc;
-        else if (br_taken)
-            pc <= br_target;
+        else if (ex_br_mispred)
+            pc <= ex_br_redirect_pc;
         else if (fetch_fire)
-            pc <= pc + 32'd4;
+            pc <= (!pre_if_fault && pred_taken) ? pred_target : (pc + 32'd4);
 
         if (fetch_redirect)
             fetch_pending <= 1'b0;
         else if (fetch_allowin)
             fetch_pending <= fetch_fire;
 
-        if (fetch_fire)begin
-            fetch_pc <= fetch_vaddr;
-            fetch_adef <= pre_if_adef;
-            fetch_tlbr <= pre_if_tlbr;
-            fetch_pif  <= pre_if_pif;
-            fetch_ppi  <= pre_if_ppi;
+        if (fetch_fire) begin
+            fetch_pc          <= fetch_vaddr;
+            fetch_pred_taken  <= !pre_if_fault && pred_taken;
+            fetch_pred_target <= pred_target;
+            fetch_adef        <= pre_if_adef;
+            fetch_tlbr        <= pre_if_tlbr;
+            fetch_pif         <= pre_if_pif;
+            fetch_ppi         <= pre_if_ppi;
         end
 
         if (inst_sram_data_ok)
@@ -129,19 +141,23 @@ always @(posedge clk) begin
     else if (fetch_pending
             && fetch_ready_go
             && !fetch_buf_valid) begin
-        fetch_buf_valid <= 1'b1;
-        fetch_buf_inst  <= fetch_fault ? 32'b0 : inst_sram_rdata;
-        fetch_buf_pc    <= fetch_pc;
-        fetch_buf_adef  <= fetch_adef;
-        fetch_buf_tlbr  <= fetch_tlbr;
-        fetch_buf_pif   <= fetch_pif;
-        fetch_buf_ppi   <= fetch_ppi;
+        fetch_buf_valid       <= 1'b1;
+        fetch_buf_inst        <= fetch_fault ? 32'b0 : inst_sram_rdata;
+        fetch_buf_pc          <= fetch_pc;
+        fetch_buf_pred_taken  <= fetch_pred_taken;
+        fetch_buf_pred_target <= fetch_pred_target;
+        fetch_buf_adef        <= fetch_adef;
+        fetch_buf_tlbr        <= fetch_tlbr;
+        fetch_buf_pif         <= fetch_pif;
+        fetch_buf_ppi         <= fetch_ppi;
     end
 end
 
-assign if_to_id_valid = fetch_pending && fetch_ready_go;
-assign if_to_id_pc    = fetch_buf_valid ? fetch_buf_pc   : fetch_pc;
-assign if_to_id_inst  = fetch_buf_valid ? fetch_buf_inst : (fetch_fault ? 32'b0 : inst_sram_rdata);
+assign if_to_id_valid       = fetch_pending && fetch_ready_go;
+assign if_to_id_pc          = fetch_buf_valid ? fetch_buf_pc          : fetch_pc;
+assign if_to_id_inst        = fetch_buf_valid ? fetch_buf_inst        : (fetch_fault ? 32'b0 : inst_sram_rdata);
+assign if_to_id_pred_taken  = fetch_buf_valid ? fetch_buf_pred_taken  : fetch_pred_taken;
+assign if_to_id_pred_target = fetch_buf_valid ? fetch_buf_pred_target : fetch_pred_target;
 assign if_to_id_adef  = fetch_buf_valid ? fetch_buf_adef : fetch_adef;
 assign if_to_id_tlbr  = fetch_buf_valid ? fetch_buf_tlbr : fetch_tlbr;
 assign if_to_id_pif   = fetch_buf_valid ? fetch_buf_pif  : fetch_pif;
