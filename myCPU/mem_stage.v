@@ -50,7 +50,7 @@ module mem_stage(
     input  wire [31:0] id_ex_br_offs0,
     input  wire        id_ex_pred_taken0,
     input  wire [31:0] id_ex_pred_target0,
-    input  wire [12:0] id_ex_pred_meta0,
+    input  wire [36:0] id_ex_pred_meta0,
     // Slot 1 inputs from EX (non-serializing + Late-E2)
     input  wire        ex_to_mem_valid1,
     input  wire        ex_exception1,
@@ -77,7 +77,7 @@ module mem_stage(
     input  wire [31:0] id_ex_br_offs1,
     input  wire        id_ex_pred_taken1,
     input  wire [31:0] id_ex_pred_target1,
-    input  wire [12:0] id_ex_pred_meta1,
+    input  wire [36:0] id_ex_pred_meta1,
     // Late store data inputs from EX & outputs to DCache LOOKUP
     input  wire        ex_late_st_data,
     input  wire [31:0] ex_st_wdata_e2,
@@ -95,7 +95,7 @@ module mem_stage(
     output wire        mem_bpu_upd_taken,
     output wire [31:0] mem_bpu_upd_target,
     output wire        mem_bpu_upd_pred_taken,
-    output wire [12:0] mem_bpu_upd_meta,
+    output wire [36:0] mem_bpu_upd_meta,
     // Handshake & forwarding outputs
     output wire        mem_redirect_pending,
     output wire        mem_allowin,
@@ -163,7 +163,7 @@ reg [31:0] ex_mem_br_base0;
 reg [31:0] ex_mem_br_offs0;
 reg        ex_mem_pred_taken0;
 reg [31:0] ex_mem_pred_target0;
-reg [12:0] ex_mem_pred_meta0;
+reg [36:0] ex_mem_pred_meta0;
 
 reg        ex_mem_late_alu1;
 reg [11:0] ex_mem_alu_op1;
@@ -179,7 +179,7 @@ reg [31:0] ex_mem_br_base1;
 reg [31:0] ex_mem_br_offs1;
 reg        ex_mem_pred_taken1;
 reg [31:0] ex_mem_pred_target1;
-reg [12:0] ex_mem_pred_meta1;
+reg [36:0] ex_mem_pred_meta1;
 
 reg        ex_mem_late_st_data;
 reg [31:0] ex_mem_st_wdata;
@@ -332,7 +332,7 @@ wire [31:0] e2_br_offs  = mem_br_from_s1 ? ex_mem_br_offs1     : ex_mem_br_offs0
 wire [31:0] e2_br_pc    = mem_br_from_s1 ? ex_mem_pc1          : ex_mem_pc0;
 wire        e2_pred_tkn = mem_br_from_s1 ? ex_mem_pred_taken1  : ex_mem_pred_taken0;
 wire [31:0] e2_pred_tgt = mem_br_from_s1 ? ex_mem_pred_target1 : ex_mem_pred_target0;
-wire [12:0] e2_pred_meta = mem_br_from_s1 ? ex_mem_pred_meta1  : ex_mem_pred_meta0;
+wire [36:0] e2_pred_meta = mem_br_from_s1 ? ex_mem_pred_meta1  : ex_mem_pred_meta0;
 
 wire e2_br_eq  = (e2_br_src1 == e2_br_rkd);
 wire e2_br_ltu = (e2_br_src1 <  e2_br_rkd);

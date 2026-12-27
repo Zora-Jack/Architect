@@ -31,7 +31,7 @@ module ex_stage(
     input  wire [31:0] id_br_offs0,
     input  wire        id_pred_taken0,
     input  wire [31:0] id_pred_target0,
-    input  wire [12:0] id_pred_meta0,
+    input  wire [36:0] id_pred_meta0,
     input  wire [11:0] alu_op0,
     input  wire        id_src1_is_pc0,
     input  wire        id_src2_is_imm0,
@@ -87,7 +87,7 @@ module ex_stage(
     input  wire [31:0] id_br_offs1,
     input  wire        id_pred_taken1,
     input  wire [31:0] id_pred_target1,
-    input  wire [12:0] id_pred_meta1,
+    input  wire [36:0] id_pred_meta1,
     input  wire [11:0] alu_op1,
     input  wire        id_src1_is_pc1,
     input  wire        id_src2_is_imm1,
@@ -147,7 +147,7 @@ module ex_stage(
     output reg  [31:0] id_ex_br_offs0,
     output reg         id_ex_pred_taken0,
     output reg  [31:0] id_ex_pred_target0,
-    output reg  [12:0] id_ex_pred_meta0,
+    output reg  [36:0] id_ex_pred_meta0,
     output reg         id_ex_late_alu1,
     output reg         id_ex_late_br1,
     output reg  [11:0] id_ex_alu_op1,
@@ -162,7 +162,7 @@ module ex_stage(
     output reg  [31:0] id_ex_br_offs1,
     output reg         id_ex_pred_taken1,
     output reg  [31:0] id_ex_pred_target1,
-    output reg  [12:0] id_ex_pred_meta1,
+    output reg  [36:0] id_ex_pred_meta1,
     output wire        ex_late_st_data,
     output wire [31:0] ex_st_wdata_e2,
     // Registered Slot 0 outputs
@@ -212,7 +212,7 @@ module ex_stage(
     output wire        bpu_upd_taken,
     output wire [31:0] bpu_upd_target,
     output wire        bpu_upd_pred_taken,
-    output wire [12:0] bpu_upd_meta
+    output wire [36:0] bpu_upd_meta
 );
 
 reg [63:0] stable_counter;
@@ -388,7 +388,7 @@ wire [31:0] br_offs_sel    = br_from_s1 ? id_ex_br_offs1     : id_ex_br_offs0;
 wire [31:0] br_pc_sel      = br_from_s1 ? id_ex_pc1          : id_ex_pc0;
 wire        br_pred_tkn    = br_from_s1 ? id_ex_pred_taken1  : id_ex_pred_taken0;
 wire [31:0] br_pred_tgt    = br_from_s1 ? id_ex_pred_target1 : id_ex_pred_target0;
-wire [12:0] br_pred_meta   = br_from_s1 ? id_ex_pred_meta1   : id_ex_pred_meta0;
+wire [36:0] br_pred_meta   = br_from_s1 ? id_ex_pred_meta1   : id_ex_pred_meta0;
 
 wire ex_br_eq  = (br_src1 == br_rkd);
 wire ex_br_ltu = (br_src1 <  br_rkd);

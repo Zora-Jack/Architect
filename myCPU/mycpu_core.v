@@ -40,10 +40,10 @@ always @(posedge clk) reset <= ~resetn;
 // BPU <-> IF / EX / MEM signals (EX E1 and MEM E2 branch updates are mutually exclusive)
 wire        pred0_taken;
 wire [31:0] pred0_target;
-wire [12:0] pred0_meta;
+wire [36:0] pred0_meta;
 wire        pred1_taken;
 wire [31:0] pred1_target;
-wire [12:0] pred1_meta;
+wire [36:0] pred1_meta;
 wire        bpu_pred_fire;
 wire        bpu_pred_fire2;
 wire        bpu_undo_second;
@@ -57,7 +57,7 @@ wire [2:0]  ex_bpu_upd_btype;
 wire        ex_bpu_upd_taken;
 wire [31:0] ex_bpu_upd_target;
 wire        ex_bpu_upd_pred_taken;
-wire [12:0] ex_bpu_upd_meta;
+wire [36:0] ex_bpu_upd_meta;
 
 wire        mem_br_mispred;
 wire [31:0] mem_br_redirect_pc;
@@ -69,7 +69,7 @@ wire [2:0]  mem_bpu_upd_btype;
 wire        mem_bpu_upd_taken;
 wire [31:0] mem_bpu_upd_target;
 wire        mem_bpu_upd_pred_taken;
-wire [12:0] mem_bpu_upd_meta;
+wire [36:0] mem_bpu_upd_meta;
 
 wire        br_mispred_any     = mem_br_mispred || ex_br_mispred;
 wire [31:0] br_redirect_any    = mem_br_mispred    ? mem_br_redirect_pc     : ex_br_redirect_pc;
@@ -81,7 +81,7 @@ wire [2:0]  bpu_upd_btype_any  = mem_bpu_upd_valid ? mem_bpu_upd_btype      : ex
 wire        bpu_upd_taken_any  = mem_bpu_upd_valid ? mem_bpu_upd_taken      : ex_bpu_upd_taken;
 wire [31:0] bpu_upd_target_any = mem_bpu_upd_valid ? mem_bpu_upd_target     : ex_bpu_upd_target;
 wire        bpu_upd_ptkn_any   = mem_bpu_upd_valid ? mem_bpu_upd_pred_taken : ex_bpu_upd_pred_taken;
-wire [12:0] bpu_upd_meta_any   = mem_bpu_upd_valid ? mem_bpu_upd_meta       : ex_bpu_upd_meta;
+wire [36:0] bpu_upd_meta_any   = mem_bpu_upd_valid ? mem_bpu_upd_meta       : ex_bpu_upd_meta;
 
 // IF IB <-> ID signals
 wire        fetch_redirect;
@@ -91,14 +91,14 @@ wire [31:0] ib_pc0;
 wire [31:0] ib_inst0;
 wire        ib_pred0_taken;
 wire [31:0] ib_pred0_target;
-wire [12:0] ib_pred0_meta;
+wire [36:0] ib_pred0_meta;
 wire [3:0]  ib_fault0;
 wire        ib_valid1;
 wire [31:0] ib_pc1;
 wire [31:0] ib_inst1;
 wire        ib_pred1_taken;
 wire [31:0] ib_pred1_target;
-wire [12:0] ib_pred1_meta;
+wire [36:0] ib_pred1_meta;
 wire [3:0]  ib_fault1;
 
 // ID -> EX Slot 0 signals
@@ -112,7 +112,7 @@ wire [31:0] id_br_base0;
 wire [31:0] id_br_offs0;
 wire        id_pred_taken0;
 wire [31:0] id_pred_target0;
-wire [12:0] id_pred_meta0;
+wire [36:0] id_pred_meta0;
 wire [11:0] alu_op0;
 wire        id_src1_is_pc0;
 wire        id_src2_is_imm0;
@@ -169,7 +169,7 @@ wire [31:0] id_br_base1;
 wire [31:0] id_br_offs1;
 wire        id_pred_taken1;
 wire [31:0] id_pred_target1;
-wire [12:0] id_pred_meta1;
+wire [36:0] id_pred_meta1;
 wire [11:0] alu_op1;
 wire        id_src1_is_pc1;
 wire        id_src2_is_imm1;
@@ -221,7 +221,7 @@ wire [2:0]  id_ex_br_btype0;
 wire [31:0] id_ex_br_offs0;
 wire        id_ex_pred_taken0;
 wire [31:0] id_ex_pred_target0;
-wire [12:0] id_ex_pred_meta0;
+wire [36:0] id_ex_pred_meta0;
 wire        id_ex_late_alu1;
 wire        id_ex_late_br1;
 wire [11:0] id_ex_alu_op1;
@@ -236,7 +236,7 @@ wire [2:0]  id_ex_br_btype1;
 wire [31:0] id_ex_br_offs1;
 wire        id_ex_pred_taken1;
 wire [31:0] id_ex_pred_target1;
-wire [12:0] id_ex_pred_meta1;
+wire [36:0] id_ex_pred_meta1;
 wire        ex_late_st_data;
 wire [31:0] ex_st_wdata_e2;
 

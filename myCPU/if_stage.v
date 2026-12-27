@@ -15,10 +15,10 @@ module if_stage(
     input  wire [31:0] inst_sram_rdata2,
     input  wire        pred0_taken,
     input  wire [31:0] pred0_target,
-    input  wire [12:0] pred0_meta,
+    input  wire [36:0] pred0_meta,
     input  wire        pred1_taken,
     input  wire [31:0] pred1_target,
-    input  wire [12:0] pred1_meta,
+    input  wire [36:0] pred1_meta,
     input  wire        ex_br_mispred,
     input  wire [31:0] ex_br_redirect_pc,
     input  wire        pipeline_flush,
@@ -37,14 +37,14 @@ module if_stage(
     output wire [31:0] ib_inst0,
     output wire        ib_pred0_taken,
     output wire [31:0] ib_pred0_target,
-    output wire [12:0] ib_pred0_meta,
+    output wire [36:0] ib_pred0_meta,
     output wire [3:0]  ib_fault0,
     output wire        ib_valid1,
     output wire [31:0] ib_pc1,
     output wire [31:0] ib_inst1,
     output wire        ib_pred1_taken,
     output wire [31:0] ib_pred1_target,
-    output wire [12:0] ib_pred1_meta,
+    output wire [36:0] ib_pred1_meta,
     output wire [3:0]  ib_fault1,
     output wire        bpu_pred_fire,
     output wire        bpu_pred_fire2,
@@ -59,10 +59,10 @@ reg [31:0] fetch_pc;
 reg [31:0] fetch_pc_p4;
 reg        fetch_pred0_taken;
 reg [31:0] fetch_pred0_target;
-reg [12:0] fetch_pred0_meta;
+reg [36:0] fetch_pred0_meta;
 reg        fetch_pred1_taken;
 reg [31:0] fetch_pred1_target;
-reg [12:0] fetch_pred1_meta;
+reg [36:0] fetch_pred1_meta;
 reg        fetch_adef;
 reg        fetch_tlbr;
 reg        fetch_pif;
@@ -73,7 +73,7 @@ reg [31:0] ib_pc          [0:7];
 reg [31:0] ib_inst        [0:7];
 reg        ib_pred_taken  [0:7];
 reg [31:0] ib_pred_target [0:7];
-reg [12:0] ib_pred_meta   [0:7];
+reg [36:0] ib_pred_meta   [0:7];
 reg [3:0]  ib_fault       [0:7]; // {ppi, pif, tlbr, adef}
 reg [2:0]  ib_head;
 reg [2:0]  ib_tail;
@@ -155,10 +155,10 @@ always @(posedge clk) begin
         fetch_pc_p4        <= 32'b0;
         fetch_pred0_taken  <= 1'b0;
         fetch_pred0_target <= 32'b0;
-        fetch_pred0_meta   <= 13'b0;
+        fetch_pred0_meta   <= 37'b0;
         fetch_pred1_taken  <= 1'b0;
         fetch_pred1_target <= 32'b0;
-        fetch_pred1_meta   <= 13'b0;
+        fetch_pred1_meta   <= 37'b0;
         fetch_adef         <= 1'b0;
         fetch_tlbr         <= 1'b0;
         fetch_pif          <= 1'b0;
