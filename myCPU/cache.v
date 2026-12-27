@@ -1,5 +1,6 @@
 module cache #(
-    parameter SPLIT_PORTS = 1
+    parameter SPLIT_PORTS = 1,
+    parameter FETCH_PAIR = 0
 ) (
     input  wire         clk,
     input  wire         resetn,
@@ -15,6 +16,7 @@ module cache #(
     output wire         addr_ok,
     output wire         data_ok,
     output wire [31:0]  rdata,
+    output wire [31:0]  adjacent,
     output wire         rd_req,
     output wire [2:0]   rd_type,
     output wire [31:0]  rd_addr,
@@ -72,6 +74,14 @@ module cache #(
     wire [31:0] way0_word = way_data[0][32 * req_bank +: 32];
     wire [31:0] way1_word = way_data[1][32 * req_bank +: 32];
 
+    // The second word must belong to the same verified instruction line.
+    // Zero is not a branch encoding, so a refill or SUC forces scalar replay.
+    wire [1:0] next_bank = req_bank + 2'd1;
+    wire [31:0] next_word = hit_way ? way_data[1][32 * next_bank +: 32] :
+                                      way_data[0][32 * next_bank +: 32];
+    assign adjacent = (FETCH_PAIR && state == LOOKUP && hit && req_bank != 3)
+                    ? next_word : 32'b0;
+
     wire replace_way = !tagv[0][0] ? 1'b0 :
                        !tagv[1][0] ? 1'b1 : lru[req_index];
     wire victim_in_write_buffer = wb_valid && wb_index == req_index &&
@@ -84,7 +94,10 @@ module cache #(
     // a load. The single-port configuration is retained for the ICache.
     wire write_conflict = !SPLIT_PORTS && !op && wb_valid && wb_bank == offset[3:2];
     wire lookup_slot = resetn && (state == IDLE || state == LOOKUP) && !write_conflict;
-    wire lookup_ram_read = valid && lookup_slot && !uncached;
+    // Paired fetch reads two banks in parallel with issue qualification.
+    // No read here starts a bus transaction or changes the request buffer:
+    // accept still requires valid and addr_ok, and SUC never hits.
+    wire lookup_ram_read = lookup_slot && (FETCH_PAIR || (valid && !uncached));
     assign addr_ok = lookup_slot && (state == IDLE || hit);
     wire accept = valid && addr_ok;
     wire store_hit = resetn && state == LOOKUP && req_op && hit;
@@ -149,7 +162,8 @@ module cache #(
 
             for (bank = 0; bank < 4; bank = bank + 1) begin : gen_bank
                 localparam [1:0] BANK = bank;
-                wire bank_lookup = lookup_ram_read && !op && offset[3:2] == BANK;
+                wire bank_lookup = lookup_ram_read && !op &&
+                    (offset[3:2] == BANK || (FETCH_PAIR && BANK != 0 && offset[3:2] == BANK-1));
                 wire bank_replace = victim_read && miss_way == WAY;
                 wire bank_refill = refill_beat && !req_uncached && miss_way == WAY && refill_bank == BANK;
                 wire bank_store = resetn && wb_valid && wb_way == WAY && wb_bank == BANK;

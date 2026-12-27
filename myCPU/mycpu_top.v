@@ -64,7 +64,7 @@ wire [31:0] inst_sram_addr;
 wire [31:0] inst_sram_wdata;
 wire        inst_sram_addr_ok;
 wire        inst_sram_data_ok;
-wire [31:0] inst_sram_rdata;
+wire [31:0] inst_sram_rdata, inst_adjacent;
 // data sram interface
 wire        data_sram_req;
 wire        data_sram_wr;
@@ -92,6 +92,7 @@ mycpu_core u_mycpu_core (
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
     .inst_sram_rdata(inst_sram_rdata),
+    .inst_adjacent(inst_adjacent),
     .data_sram_req(data_sram_req),
     .data_sram_wr(data_sram_wr),
     .data_sram_size(data_sram_size),
@@ -114,7 +115,8 @@ wire [31:0] i_addr, d_addr, wr_addr;
 wire [127:0] wr_data;
 wire [3:0] wr_mask;
 
-cache #(.SPLIT_PORTS(0)) u_icache (
+cache #(.SPLIT_PORTS(0), .FETCH_PAIR(1)) u_icache (
+    .adjacent(inst_adjacent),
     .clk(aclk), .resetn(aresetn),
     .valid(inst_sram_req), .op(inst_sram_wr),
     .uncached(inst_uncached), .size(inst_sram_size),

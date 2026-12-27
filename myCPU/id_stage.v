@@ -44,6 +44,11 @@ module id_stage(
     input  wire        if_to_id_ppi,
     input  wire [31:0] if_to_id_pc,
     input  wire [31:0] if_to_id_inst,
+    input  wire [31:0] if_to_id_adjacent,
+    input  wire        ex_exception,
+    output wire        pair_ok,
+    output wire        pair_learn,
+    output wire [31:0] pair_target,
     input  wire        mem_redirect_pending,
     input  wire        late_redirect,
     output wire        br_defer,
@@ -222,7 +227,7 @@ wire        rkd_sel_ex_alu;
 wire        rkd_sel_mem;
 wire        rkd_sel_wb;
 wire        rkd_sel_rf;
-reg [31:0] if_id_inst;
+reg [31:0] if_id_inst, side;
 reg        if_id_valid;
 wire        rj_eq_rd;
 wire        rj_l_rd;
@@ -253,6 +258,7 @@ always @(posedge clk) begin
         if (if_to_id_valid) begin
             pc_reg     <= if_to_id_pc;
             if_id_inst <= if_to_id_inst;
+            side       <= if_to_id_adjacent;
             id_adef    <= if_to_id_adef;
             id_tlbr    <= if_to_id_tlbr;
             id_pif     <= if_to_id_pif;
@@ -587,8 +593,58 @@ assign rj_ge_rd  = ~rj_l_rd;
 assign rj_geu_rd = ~rj_lu_rd;
 wire defer_eq = eq_branch && ((stall_ex && id_ex_res_from_mem) || br_load_wait);
 wire resolve_slot = id_fire && !id_exception && !id_refetch;
-assign br_resolve = resolve_slot && !defer_eq;
-assign br_defer = resolve_slot && defer_eq;
+// Only a side-effect-free BEQ/BNE can share the older instruction's
+// EX slot. The ICache supplies its actual encoding, never the predictor.
+// A mismatch, RAW or busy CSR path leaves the older instruction scalar:
+// its normal non-branch resolution then redirects to PC+4.
+wire simple_slot = inst_alu_rr || inst_alu_ri || inst_upper_imm || inst_ld || inst_st;
+wire [4:0] side_j = side[9:5];
+wire [4:0] side_k = side[4:0];
+wire side_raw = gr_we && dest != 0 && (dest == side_j || dest == side_k);
+assign pair_ok = simple_slot && side[31:27] == 5'b01011 && !side_raw &&
+               !(id_ex_valid && id_ex_is_csr) && !(ex_mem_valid && ex_mem_is_csr) &&
+               // An empty EX can admit ID while a MEM load is still pending.
+               (id_ex_valid || !ex_mem_valid || !ex_mem_res_from_mem);
+wire pair_issue = resolve_slot && pair_ok;
+assign pair_target = pc_reg + 32'd4 + {{14{side[25]}}, side[25:10], 2'b0};
+assign br_resolve = resolve_slot && !defer_eq && !pair_ok;
+assign br_defer = resolve_slot && (defer_eq || pair_ok);
+
+// Learn only sequential, same-line pairs observed on the scalar path.
+// The issue check above is authoritative even after remaps or code changes.
+reg prev_simple;
+reg [31:0] prev_next;
+reg [4:0] prev_dest;
+always @(posedge clk) begin
+    if (reset || pipeline_flush || late_redirect)
+        prev_simple <= 1'b0;
+    else if (id_fire) begin
+        prev_simple <= simple_slot && !id_exception && !id_refetch &&
+                       !pair_ok && pc_reg[3:2] != 3;
+        prev_next <= pc_reg + 32'd4;
+        prev_dest <= gr_we ? dest : 5'b0;
+    end
+end
+assign pair_learn = eq_branch && prev_simple && prev_next == pc_reg &&
+                    (prev_dest == 0 || (prev_dest != rj && prev_dest != rd));
+
+// Replicated read ports have the same single write port. The immediately
+// older producer will be in MEM when the side slot compares, so forward
+// its final result there, including a completed load or multiply.
+wire [31:0] side_rf_j, side_rf_k;
+regfile side_rf(
+    .clk(clk), .raddr1(side_j), .rdata1(side_rf_j),
+    .raddr2(side_k), .rdata2(side_rf_k),
+    .we(rf_we), .waddr(rf_waddr), .wdata(rf_wdata)
+);
+wire ex_writes = id_ex_valid && id_ex_gr_we && id_ex_dest != 0;
+wire mem_writes = ex_mem_valid && ex_mem_gr_we && ex_mem_dest != 0;
+wire bypass_j = ex_writes && side_j == id_ex_dest;
+wire bypass_k = ex_writes && side_k == id_ex_dest;
+wire [31:0] side_left = mem_writes && side_j == ex_mem_dest ? final_result :
+                       rf_we && rf_waddr != 0 && side_j == rf_waddr ? rf_wdata : side_rf_j;
+wire [31:0] side_right = mem_writes && side_k == ex_mem_dest ? final_result :
+                        rf_we && rf_waddr != 0 && side_k == rf_waddr ? rf_wdata : side_rf_k;
 
 // Shadow the EX slot. For a load currently in MEM, normal forwarding
 // already supplies its value. For an adjacent load, save the other source
@@ -603,15 +659,27 @@ always @(posedge clk) begin
     else if (ex_allowin)
         late_valid <= br_defer;
 
-    if (br_defer) begin
+    if (pair_issue) begin
+        late_use_mem <= bypass_j || bypass_k;
+        late_same <= bypass_j && bypass_k;
+        late_left <= side_left;
+        late_right <= bypass_k ? side_left : side_right;
+        late_bne <= side[26];
+    end else if (br_defer) begin
         late_use_mem <= use_load_j || use_load_k;
         late_same <= use_load_j && use_load_k;
         late_left <= rj_value;
         late_right <= use_load_k ? rj_value : rkd_value;
         late_bne <= inst_bne;
+    end else if (late_use_mem && mem_to_wb_valid) begin
+        // A critical word may release MEM before the paired load/store
+        // can enter the cache. Save the pulse until EX can advance.
+        late_left <= final_result;
+        late_use_mem <= 1'b0;
     end
 end
-assign late_resolve = late_valid && ex_allowin && !pipeline_flush && !mem_redirect_pending;
+assign late_resolve = late_valid && ex_allowin && !pipeline_flush &&
+                      !mem_redirect_pending && !ex_exception;
 assign late_taken = late_bne ^ (late_same ||
                     ((late_use_mem ? final_result : late_left) == late_right));
 assign br_taken = (inst_beq && rj_eq_rd

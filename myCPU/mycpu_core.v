@@ -14,6 +14,7 @@ module mycpu_core(
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata,
+    input  wire [31:0] inst_adjacent,
     // data sram interface
     output wire        data_sram_req,
     output wire        data_sram_wr,
@@ -36,6 +37,8 @@ always @(posedge clk) reset <= ~resetn;
 // Named connections carry handshakes, operands, forwarding data and redirects.
 wire        br_taken;
 wire        br_resolve;
+wire [31:0] if_to_id_adjacent, pair_target;
+wire        pair_ok, pair_learn;
 wire        br_defer, late_resolve, late_taken, late_redirect;
 wire [31:0] br_target;
 wire [11:0] alu_op;
@@ -292,6 +295,11 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
                         data_dmw_hit ? data_dmw_paddr : data_tlb_paddr;
 
 if_stage u_if_stage (
+    .inst_adjacent(inst_adjacent),
+    .if_to_id_adjacent(if_to_id_adjacent),
+    .pair_target(pair_target),
+    .pair_ok(pair_ok),
+    .pair_learn(pair_learn),
     .br_defer(br_defer),
     .late_resolve(late_resolve),
     .late_taken(late_taken),
@@ -330,6 +338,11 @@ if_stage u_if_stage (
 );
 
 id_stage u_id_stage (
+    .ex_exception(ex_exception),
+    .if_to_id_adjacent(if_to_id_adjacent),
+    .pair_target(pair_target),
+    .pair_ok(pair_ok),
+    .pair_learn(pair_learn),
     .mem_redirect_pending(mem_redirect_pending),
     .br_defer(br_defer),
     .late_resolve(late_resolve),
