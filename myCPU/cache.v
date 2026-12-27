@@ -12,6 +12,8 @@ module cache #(
     input  wire [3:0]   offset,
     input  wire [3:0]   wstrb,
     input  wire [31:0]  wdata,
+    input  wire         wdata_e2_en,
+    input  wire [31:0]  wdata_e2,
     output wire         addr_ok,
     output wire         data_ok,
     output wire [31:0]  rdata,
@@ -244,6 +246,9 @@ module cache #(
             req_size  <= size;
             req_low   <= offset[1:0];
             req_bank  <= offset[3:2];
+        end else if (state == LOOKUP && !hit && req_op && wdata_e2_en) begin
+            // Capture late store data from E2 (MEM) for cached store misses & uncached stores.
+            req_wdata <= wdata_e2;
         end
     end
 
@@ -272,7 +277,7 @@ module cache #(
             wb_index <= req_index;
             wb_bank  <= req_bank;
             wb_wstrb <= req_wstrb;
-            wb_wdata <= req_wdata;
+            wb_wdata <= wdata_e2_en ? wdata_e2 : req_wdata;
         end
     end
 

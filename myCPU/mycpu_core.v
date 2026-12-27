@@ -1,4 +1,4 @@
-// Dual-issue superscalar LoongArch32R pipeline interconnect.
+// Dual-issue superscalar LoongArch32R pipeline interconnect with Late-E2 execution.
 module mycpu_core(
     input  wire        clk,
     input  wire        resetn,
@@ -23,6 +23,8 @@ module mycpu_core(
     output wire [3:0]  data_sram_wstrb,
     output wire [31:0] data_sram_addr,
     output wire [31:0] data_sram_wdata,
+    output wire        data_sram_wdata_e2_en,
+    output wire [31:0] data_sram_wdata_e2,
     input  wire        data_sram_addr_ok,
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata,
@@ -35,7 +37,7 @@ module mycpu_core(
 reg reset;
 always @(posedge clk) reset <= ~resetn;
 
-// BPU <-> IF / EX signals
+// BPU <-> IF / EX / MEM signals (EX E1 and MEM E2 branch updates are mutually exclusive)
 wire        pred0_taken;
 wire [31:0] pred0_target;
 wire [12:0] pred0_meta;
@@ -47,15 +49,39 @@ wire        bpu_pred_fire2;
 wire        bpu_undo_second;
 wire        ex_br_mispred;
 wire [31:0] ex_br_redirect_pc;
-wire        bpu_upd_valid;
-wire [31:0] bpu_upd_pc;
-wire        bpu_upd_is_br;
-wire        bpu_upd_is_cond;
-wire [2:0]  bpu_upd_btype;
-wire        bpu_upd_taken;
-wire [31:0] bpu_upd_target;
-wire        bpu_upd_pred_taken;
-wire [12:0] bpu_upd_meta;
+wire        ex_bpu_upd_valid;
+wire [31:0] ex_bpu_upd_pc;
+wire        ex_bpu_upd_is_br;
+wire        ex_bpu_upd_is_cond;
+wire [2:0]  ex_bpu_upd_btype;
+wire        ex_bpu_upd_taken;
+wire [31:0] ex_bpu_upd_target;
+wire        ex_bpu_upd_pred_taken;
+wire [12:0] ex_bpu_upd_meta;
+
+wire        mem_br_mispred;
+wire [31:0] mem_br_redirect_pc;
+wire        mem_bpu_upd_valid;
+wire [31:0] mem_bpu_upd_pc;
+wire        mem_bpu_upd_is_br;
+wire        mem_bpu_upd_is_cond;
+wire [2:0]  mem_bpu_upd_btype;
+wire        mem_bpu_upd_taken;
+wire [31:0] mem_bpu_upd_target;
+wire        mem_bpu_upd_pred_taken;
+wire [12:0] mem_bpu_upd_meta;
+
+wire        br_mispred_any     = mem_br_mispred || ex_br_mispred;
+wire [31:0] br_redirect_any    = mem_br_mispred    ? mem_br_redirect_pc     : ex_br_redirect_pc;
+wire        bpu_upd_valid_any  = mem_bpu_upd_valid || ex_bpu_upd_valid;
+wire [31:0] bpu_upd_pc_any     = mem_bpu_upd_valid ? mem_bpu_upd_pc         : ex_bpu_upd_pc;
+wire        bpu_upd_is_br_any  = mem_bpu_upd_valid ? mem_bpu_upd_is_br      : ex_bpu_upd_is_br;
+wire        bpu_upd_is_cond_any= mem_bpu_upd_valid ? mem_bpu_upd_is_cond    : ex_bpu_upd_is_cond;
+wire [2:0]  bpu_upd_btype_any  = mem_bpu_upd_valid ? mem_bpu_upd_btype      : ex_bpu_upd_btype;
+wire        bpu_upd_taken_any  = mem_bpu_upd_valid ? mem_bpu_upd_taken      : ex_bpu_upd_taken;
+wire [31:0] bpu_upd_target_any = mem_bpu_upd_valid ? mem_bpu_upd_target     : ex_bpu_upd_target;
+wire        bpu_upd_ptkn_any   = mem_bpu_upd_valid ? mem_bpu_upd_pred_taken : ex_bpu_upd_pred_taken;
+wire [12:0] bpu_upd_meta_any   = mem_bpu_upd_valid ? mem_bpu_upd_meta       : ex_bpu_upd_meta;
 
 // IF IB <-> ID signals
 wire        fetch_redirect;
@@ -81,12 +107,20 @@ wire [31:0] pc_reg0;
 wire [5:0]  id_br_type0;
 wire        id_br_uncond0;
 wire [2:0]  id_br_btype0;
+wire        id_br_is_jirl0;
 wire [31:0] id_br_base0;
 wire [31:0] id_br_offs0;
 wire        id_pred_taken0;
 wire [31:0] id_pred_target0;
 wire [12:0] id_pred_meta0;
 wire [11:0] alu_op0;
+wire        id_src1_is_pc0;
+wire        id_src2_is_imm0;
+wire        id_late_alu0;
+wire        id_late_br0;
+wire        id_late_st_data0;
+wire [1:0]  id_rj_tag0;
+wire [1:0]  id_rkd_tag0;
 wire [2:0]  mul_op0;
 wire [3:0]  div_op0;
 wire        res_from_mem0;
@@ -130,12 +164,20 @@ wire [31:0] pc_reg1;
 wire [5:0]  id_br_type1;
 wire        id_br_uncond1;
 wire [2:0]  id_br_btype1;
+wire        id_br_is_jirl1;
 wire [31:0] id_br_base1;
 wire [31:0] id_br_offs1;
 wire        id_pred_taken1;
 wire [31:0] id_pred_target1;
 wire [12:0] id_pred_meta1;
 wire [11:0] alu_op1;
+wire        id_src1_is_pc1;
+wire        id_src2_is_imm1;
+wire        id_late_alu1;
+wire        id_late_br1;
+wire        id_late_st_data1;
+wire [1:0]  id_rj_tag1;
+wire [1:0]  id_rkd_tag1;
 wire [2:0]  mul_op1;
 wire        res_from_mem1;
 wire        gr_we1;
@@ -164,6 +206,40 @@ wire [5:0]  ex_ecode1;
 wire [31:0] alu_result1;
 wire [31:0] op_result1;
 wire [31:0] ex_forward_result1;
+wire        id_ex_has_late_br;
+wire        id_ex_late_alu0;
+wire        id_ex_late_br0;
+wire [11:0] id_ex_alu_op0;
+wire [31:0] ex_e2_alu_src1_0;
+wire [31:0] ex_e2_alu_src2_0;
+wire [31:0] ex_e2_br_src1_0;
+wire [31:0] ex_e2_br_rkd0;
+wire [31:0] ex_e2_br_base0;
+wire [5:0]  id_ex_br_type0;
+wire        id_ex_br_uncond0;
+wire [2:0]  id_ex_br_btype0;
+wire [31:0] id_ex_br_offs0;
+wire        id_ex_pred_taken0;
+wire [31:0] id_ex_pred_target0;
+wire [12:0] id_ex_pred_meta0;
+wire        id_ex_late_alu1;
+wire        id_ex_late_br1;
+wire [11:0] id_ex_alu_op1;
+wire [31:0] ex_e2_alu_src1_1;
+wire [31:0] ex_e2_alu_src2_1;
+wire [31:0] ex_e2_br_src1_1;
+wire [31:0] ex_e2_br_rkd1;
+wire [31:0] ex_e2_br_base1;
+wire [5:0]  id_ex_br_type1;
+wire        id_ex_br_uncond1;
+wire [2:0]  id_ex_br_btype1;
+wire [31:0] id_ex_br_offs1;
+wire        id_ex_pred_taken1;
+wire [31:0] id_ex_pred_target1;
+wire [12:0] id_ex_pred_meta1;
+wire        ex_late_st_data;
+wire [31:0] ex_st_wdata_e2;
+
 wire        id_ex_res_from_mem0;
 wire        id_ex_gr_we0;
 wire [4:0]  id_ex_dest0;
@@ -201,6 +277,7 @@ wire [3:0]  id_ex_mem_re_loc1;
 wire        data_addr_fire;
 
 // MEM -> WB / ID signals
+wire        ex_mem_has_late_br;
 wire        mem_redirect_pending;
 wire        mem_allowin;
 wire        mem_ready_go;
@@ -367,29 +444,29 @@ assign data_sram_addr = direct_addr_mode ? data_vaddr :
 
 // --- Stage Instances ---
 bpu u_bpu (
-    .clk           (clk               ),
-    .reset         (reset             ),
-    .pred_pc0      (fetch_vaddr       ),
-    .pred_fire     (bpu_pred_fire     ),
-    .pred_fire2    (bpu_pred_fire2    ),
-    .undo_second   (bpu_undo_second   ),
-    .pipeline_flush(pipeline_flush    ),
-    .ex_br_mispred (ex_br_mispred     ),
-    .pred0_taken   (pred0_taken       ),
-    .pred0_target  (pred0_target      ),
-    .pred0_meta    (pred0_meta        ),
-    .pred1_taken   (pred1_taken       ),
-    .pred1_target  (pred1_target      ),
-    .pred1_meta    (pred1_meta        ),
-    .upd_valid     (bpu_upd_valid     ),
-    .upd_pc        (bpu_upd_pc        ),
-    .upd_is_br     (bpu_upd_is_br     ),
-    .upd_is_cond   (bpu_upd_is_cond   ),
-    .upd_btype     (bpu_upd_btype     ),
-    .upd_taken     (bpu_upd_taken     ),
-    .upd_target    (bpu_upd_target    ),
-    .upd_pred_taken(bpu_upd_pred_taken),
-    .upd_meta      (bpu_upd_meta      )
+    .clk           (clk                ),
+    .reset         (reset              ),
+    .pred_pc0      (fetch_vaddr        ),
+    .pred_fire     (bpu_pred_fire      ),
+    .pred_fire2    (bpu_pred_fire2     ),
+    .undo_second   (bpu_undo_second    ),
+    .pipeline_flush(pipeline_flush     ),
+    .ex_br_mispred (br_mispred_any     ),
+    .pred0_taken   (pred0_taken        ),
+    .pred0_target  (pred0_target       ),
+    .pred0_meta    (pred0_meta         ),
+    .pred1_taken   (pred1_taken        ),
+    .pred1_target  (pred1_target       ),
+    .pred1_meta    (pred1_meta         ),
+    .upd_valid     (bpu_upd_valid_any  ),
+    .upd_pc        (bpu_upd_pc_any     ),
+    .upd_is_br     (bpu_upd_is_br_any  ),
+    .upd_is_cond   (bpu_upd_is_cond_any),
+    .upd_btype     (bpu_upd_btype_any  ),
+    .upd_taken     (bpu_upd_taken_any  ),
+    .upd_target    (bpu_upd_target_any ),
+    .upd_pred_taken(bpu_upd_ptkn_any   ),
+    .upd_meta      (bpu_upd_meta_any   )
 );
 
 if_stage u_if_stage (
@@ -410,8 +487,8 @@ if_stage u_if_stage (
     .pred1_taken           (pred1_taken           ),
     .pred1_target          (pred1_target          ),
     .pred1_meta            (pred1_meta            ),
-    .ex_br_mispred         (ex_br_mispred         ),
-    .ex_br_redirect_pc     (ex_br_redirect_pc     ),
+    .ex_br_mispred         (br_mispred_any        ),
+    .ex_br_redirect_pc     (br_redirect_any       ),
     .pipeline_flush        (pipeline_flush        ),
     .redirect_pc           (redirect_pc           ),
     .id_pop_cnt            (id_pop_cnt            ),
@@ -447,8 +524,11 @@ id_stage u_id_stage (
     .pipeline_flush     (pipeline_flush     ),
     .has_int            (has_int            ),
     .ex_allowin         (ex_allowin         ),
-    .ex_br_mispred      (ex_br_mispred      ),
+    .br_mispred_any     (br_mispred_any     ),
+    .mem_br_mispred     (mem_br_mispred     ),
     .mem_ready_go       (mem_ready_go       ),
+    .id_ex_has_late_br  (id_ex_has_late_br  ),
+    .ex_mem_has_late_br (ex_mem_has_late_br ),
     .rf_we0             (rf_we0             ),
     .rf_waddr0          (rf_waddr0          ),
     .rf_wdata0          (rf_wdata0          ),
@@ -459,6 +539,7 @@ id_stage u_id_stage (
     .id_ex_gr_we0       (id_ex_gr_we0       ),
     .id_ex_dest0        (id_ex_dest0        ),
     .id_ex_res_from_mem0(id_ex_res_from_mem0),
+    .id_ex_late_alu0    (id_ex_late_alu0    ),
     .id_ex_is_csr0      (id_ex_is_csr0      ),
     .id_ex_csr_we0      (id_ex_csr_we0      ),
     .id_ex_csr_num0     (id_ex_csr_num0     ),
@@ -467,6 +548,7 @@ id_stage u_id_stage (
     .id_ex_gr_we1       (id_ex_gr_we1       ),
     .id_ex_dest1        (id_ex_dest1        ),
     .id_ex_res_from_mem1(id_ex_res_from_mem1),
+    .id_ex_late_alu1    (id_ex_late_alu1    ),
     .ex_forward_result1 (ex_forward_result1 ),
     .ex_mem_valid0      (ex_mem_valid0      ),
     .ex_mem_gr_we0      (ex_mem_gr_we0      ),
@@ -511,12 +593,20 @@ id_stage u_id_stage (
     .id_br_type0        (id_br_type0        ),
     .id_br_uncond0      (id_br_uncond0      ),
     .id_br_btype0       (id_br_btype0       ),
+    .id_br_is_jirl0     (id_br_is_jirl0     ),
     .id_br_base0        (id_br_base0        ),
     .id_br_offs0        (id_br_offs0        ),
     .id_pred_taken0     (id_pred_taken0     ),
     .id_pred_target0    (id_pred_target0    ),
     .id_pred_meta0      (id_pred_meta0      ),
     .alu_op0            (alu_op0            ),
+    .id_src1_is_pc0     (id_src1_is_pc0     ),
+    .id_src2_is_imm0    (id_src2_is_imm0    ),
+    .id_late_alu0       (id_late_alu0       ),
+    .id_late_br0        (id_late_br0        ),
+    .id_late_st_data0   (id_late_st_data0   ),
+    .id_rj_tag0         (id_rj_tag0         ),
+    .id_rkd_tag0        (id_rkd_tag0        ),
     .mul_op0            (mul_op0            ),
     .div_op0            (div_op0            ),
     .res_from_mem0      (res_from_mem0      ),
@@ -558,12 +648,20 @@ id_stage u_id_stage (
     .id_br_type1        (id_br_type1        ),
     .id_br_uncond1      (id_br_uncond1      ),
     .id_br_btype1       (id_br_btype1       ),
+    .id_br_is_jirl1     (id_br_is_jirl1     ),
     .id_br_base1        (id_br_base1        ),
     .id_br_offs1        (id_br_offs1        ),
     .id_pred_taken1     (id_pred_taken1     ),
     .id_pred_target1    (id_pred_target1    ),
     .id_pred_meta1      (id_pred_meta1      ),
     .alu_op1            (alu_op1            ),
+    .id_src1_is_pc1     (id_src1_is_pc1     ),
+    .id_src2_is_imm1    (id_src2_is_imm1    ),
+    .id_late_alu1       (id_late_alu1       ),
+    .id_late_br1        (id_late_br1        ),
+    .id_late_st_data1   (id_late_st_data1   ),
+    .id_rj_tag1         (id_rj_tag1         ),
+    .id_rkd_tag1        (id_rkd_tag1        ),
     .mul_op1            (mul_op1            ),
     .res_from_mem1      (res_from_mem1      ),
     .gr_we1             (gr_we1             ),
@@ -588,6 +686,9 @@ ex_stage u_ex_stage (
     .dbg_fifo_empty      (dbg_fifo_empty      ),
     .ex_mem_valid0       (ex_mem_valid0       ),
     .mem_wb_valid0       (mem_wb_valid0       ),
+    .mem_final_result0   (final_result0       ),
+    .mem_final_result1   (final_result1       ),
+    .mem_br_mispred      (mem_br_mispred      ),
     .clk                 (clk                 ),
     .reset               (reset               ),
     .data_sram_addr_ok   (data_sram_addr_ok   ),
@@ -600,12 +701,20 @@ ex_stage u_ex_stage (
     .id_br_type0         (id_br_type0         ),
     .id_br_uncond0       (id_br_uncond0       ),
     .id_br_btype0        (id_br_btype0        ),
+    .id_br_is_jirl0      (id_br_is_jirl0      ),
     .id_br_base0         (id_br_base0         ),
     .id_br_offs0         (id_br_offs0         ),
     .id_pred_taken0      (id_pred_taken0      ),
     .id_pred_target0     (id_pred_target0     ),
     .id_pred_meta0       (id_pred_meta0       ),
     .alu_op0             (alu_op0             ),
+    .id_src1_is_pc0      (id_src1_is_pc0      ),
+    .id_src2_is_imm0     (id_src2_is_imm0     ),
+    .id_late_alu0        (id_late_alu0        ),
+    .id_late_br0         (id_late_br0         ),
+    .id_late_st_data0    (id_late_st_data0    ),
+    .id_rj_tag0          (id_rj_tag0          ),
+    .id_rkd_tag0         (id_rkd_tag0         ),
     .mul_op0             (mul_op0             ),
     .div_op0             (div_op0             ),
     .res_from_mem0       (res_from_mem0       ),
@@ -647,12 +756,20 @@ ex_stage u_ex_stage (
     .id_br_type1         (id_br_type1         ),
     .id_br_uncond1       (id_br_uncond1       ),
     .id_br_btype1        (id_br_btype1        ),
+    .id_br_is_jirl1      (id_br_is_jirl1      ),
     .id_br_base1         (id_br_base1         ),
     .id_br_offs1         (id_br_offs1         ),
     .id_pred_taken1      (id_pred_taken1      ),
     .id_pred_target1     (id_pred_target1     ),
     .id_pred_meta1       (id_pred_meta1       ),
     .alu_op1             (alu_op1             ),
+    .id_src1_is_pc1      (id_src1_is_pc1      ),
+    .id_src2_is_imm1     (id_src2_is_imm1     ),
+    .id_late_alu1        (id_late_alu1        ),
+    .id_late_br1         (id_late_br1         ),
+    .id_late_st_data1    (id_late_st_data1    ),
+    .id_rj_tag1          (id_rj_tag1          ),
+    .id_rkd_tag1         (id_rkd_tag1         ),
     .mul_op1             (mul_op1             ),
     .res_from_mem1       (res_from_mem1       ),
     .gr_we1              (gr_we1              ),
@@ -686,6 +803,39 @@ ex_stage u_ex_stage (
     .alu_result1         (alu_result1         ),
     .op_result1          (op_result1          ),
     .ex_forward_result1  (ex_forward_result1  ),
+    .id_ex_has_late_br   (id_ex_has_late_br   ),
+    .id_ex_late_alu0     (id_ex_late_alu0     ),
+    .id_ex_late_br0      (id_ex_late_br0      ),
+    .id_ex_alu_op0       (id_ex_alu_op0       ),
+    .ex_e2_alu_src1_0    (ex_e2_alu_src1_0    ),
+    .ex_e2_alu_src2_0    (ex_e2_alu_src2_0    ),
+    .ex_e2_br_src1_0     (ex_e2_br_src1_0     ),
+    .ex_e2_br_rkd0       (ex_e2_br_rkd0       ),
+    .ex_e2_br_base0      (ex_e2_br_base0      ),
+    .id_ex_br_type0      (id_ex_br_type0      ),
+    .id_ex_br_uncond0    (id_ex_br_uncond0    ),
+    .id_ex_br_btype0     (id_ex_br_btype0     ),
+    .id_ex_br_offs0      (id_ex_br_offs0      ),
+    .id_ex_pred_taken0   (id_ex_pred_taken0   ),
+    .id_ex_pred_target0  (id_ex_pred_target0  ),
+    .id_ex_pred_meta0    (id_ex_pred_meta0    ),
+    .id_ex_late_alu1     (id_ex_late_alu1     ),
+    .id_ex_late_br1      (id_ex_late_br1      ),
+    .id_ex_alu_op1       (id_ex_alu_op1       ),
+    .ex_e2_alu_src1_1    (ex_e2_alu_src1_1    ),
+    .ex_e2_alu_src2_1    (ex_e2_alu_src2_1    ),
+    .ex_e2_br_src1_1     (ex_e2_br_src1_1     ),
+    .ex_e2_br_rkd1       (ex_e2_br_rkd1       ),
+    .ex_e2_br_base1      (ex_e2_br_base1      ),
+    .id_ex_br_type1      (id_ex_br_type1      ),
+    .id_ex_br_uncond1    (id_ex_br_uncond1    ),
+    .id_ex_br_btype1     (id_ex_br_btype1     ),
+    .id_ex_br_offs1      (id_ex_br_offs1      ),
+    .id_ex_pred_taken1   (id_ex_pred_taken1   ),
+    .id_ex_pred_target1  (id_ex_pred_target1  ),
+    .id_ex_pred_meta1    (id_ex_pred_meta1    ),
+    .ex_late_st_data     (ex_late_st_data     ),
+    .ex_st_wdata_e2      (ex_st_wdata_e2      ),
     .id_ex_res_from_mem0 (id_ex_res_from_mem0 ),
     .id_ex_gr_we0        (id_ex_gr_we0        ),
     .id_ex_dest0         (id_ex_dest0         ),
@@ -722,15 +872,15 @@ ex_stage u_ex_stage (
     .id_ex_mem_re_loc1   (id_ex_mem_re_loc1   ),
     .ex_br_mispred       (ex_br_mispred       ),
     .ex_br_redirect_pc   (ex_br_redirect_pc   ),
-    .bpu_upd_valid       (bpu_upd_valid       ),
-    .bpu_upd_pc          (bpu_upd_pc          ),
-    .bpu_upd_is_br       (bpu_upd_is_br       ),
-    .bpu_upd_is_cond     (bpu_upd_is_cond     ),
-    .bpu_upd_btype       (bpu_upd_btype       ),
-    .bpu_upd_taken       (bpu_upd_taken       ),
-    .bpu_upd_target      (bpu_upd_target      ),
-    .bpu_upd_pred_taken  (bpu_upd_pred_taken  ),
-    .bpu_upd_meta        (bpu_upd_meta        )
+    .bpu_upd_valid       (ex_bpu_upd_valid    ),
+    .bpu_upd_pc          (ex_bpu_upd_pc       ),
+    .bpu_upd_is_br       (ex_bpu_upd_is_br    ),
+    .bpu_upd_is_cond     (ex_bpu_upd_is_cond  ),
+    .bpu_upd_btype       (ex_bpu_upd_btype    ),
+    .bpu_upd_taken       (ex_bpu_upd_taken    ),
+    .bpu_upd_target      (ex_bpu_upd_target   ),
+    .bpu_upd_pred_taken  (ex_bpu_upd_pred_taken),
+    .bpu_upd_meta        (ex_bpu_upd_meta     )
 );
 
 mem_stage u_mem_stage (
@@ -768,6 +918,21 @@ mem_stage u_mem_stage (
     .id_ex_ecode0         (id_ex_ecode0         ),
     .id_ex_mem_signed0    (id_ex_mem_signed0    ),
     .id_ex_mem_re_loc0    (id_ex_mem_re_loc0    ),
+    .id_ex_late_alu0      (id_ex_late_alu0      ),
+    .id_ex_late_br0       (id_ex_late_br0       ),
+    .id_ex_alu_op0        (id_ex_alu_op0        ),
+    .ex_e2_alu_src1_0     (ex_e2_alu_src1_0     ),
+    .ex_e2_alu_src2_0     (ex_e2_alu_src2_0     ),
+    .ex_e2_br_src1_0      (ex_e2_br_src1_0      ),
+    .ex_e2_br_rkd0        (ex_e2_br_rkd0        ),
+    .ex_e2_br_base0       (ex_e2_br_base0       ),
+    .id_ex_br_type0       (id_ex_br_type0       ),
+    .id_ex_br_uncond0     (id_ex_br_uncond0     ),
+    .id_ex_br_btype0      (id_ex_br_btype0      ),
+    .id_ex_br_offs0       (id_ex_br_offs0       ),
+    .id_ex_pred_taken0    (id_ex_pred_taken0    ),
+    .id_ex_pred_target0   (id_ex_pred_target0   ),
+    .id_ex_pred_meta0     (id_ex_pred_meta0     ),
     .ex_to_mem_valid1     (ex_to_mem_valid1     ),
     .ex_exception1        (ex_exception1        ),
     .ex_ecode1            (ex_ecode1            ),
@@ -779,6 +944,37 @@ mem_stage u_mem_stage (
     .id_ex_pc1            (id_ex_pc1            ),
     .id_ex_mem_signed1    (id_ex_mem_signed1    ),
     .id_ex_mem_re_loc1    (id_ex_mem_re_loc1    ),
+    .id_ex_late_alu1      (id_ex_late_alu1      ),
+    .id_ex_late_br1       (id_ex_late_br1       ),
+    .id_ex_alu_op1        (id_ex_alu_op1        ),
+    .ex_e2_alu_src1_1     (ex_e2_alu_src1_1     ),
+    .ex_e2_alu_src2_1     (ex_e2_alu_src2_1     ),
+    .ex_e2_br_src1_1      (ex_e2_br_src1_1      ),
+    .ex_e2_br_rkd1        (ex_e2_br_rkd1        ),
+    .ex_e2_br_base1       (ex_e2_br_base1       ),
+    .id_ex_br_type1       (id_ex_br_type1       ),
+    .id_ex_br_uncond1     (id_ex_br_uncond1     ),
+    .id_ex_br_btype1      (id_ex_br_btype1      ),
+    .id_ex_br_offs1       (id_ex_br_offs1       ),
+    .id_ex_pred_taken1    (id_ex_pred_taken1    ),
+    .id_ex_pred_target1   (id_ex_pred_target1   ),
+    .id_ex_pred_meta1     (id_ex_pred_meta1     ),
+    .ex_late_st_data      (ex_late_st_data      ),
+    .ex_st_wdata_e2       (ex_st_wdata_e2       ),
+    .data_sram_wdata_e2_en(data_sram_wdata_e2_en),
+    .data_sram_wdata_e2   (data_sram_wdata_e2   ),
+    .ex_mem_has_late_br   (ex_mem_has_late_br   ),
+    .mem_br_mispred       (mem_br_mispred       ),
+    .mem_br_redirect_pc   (mem_br_redirect_pc   ),
+    .mem_bpu_upd_valid    (mem_bpu_upd_valid    ),
+    .mem_bpu_upd_pc       (mem_bpu_upd_pc       ),
+    .mem_bpu_upd_is_br    (mem_bpu_upd_is_br    ),
+    .mem_bpu_upd_is_cond  (mem_bpu_upd_is_cond  ),
+    .mem_bpu_upd_btype    (mem_bpu_upd_btype    ),
+    .mem_bpu_upd_taken    (mem_bpu_upd_taken    ),
+    .mem_bpu_upd_target   (mem_bpu_upd_target   ),
+    .mem_bpu_upd_pred_taken(mem_bpu_upd_pred_taken),
+    .mem_bpu_upd_meta     (mem_bpu_upd_meta     ),
     .mem_redirect_pending (mem_redirect_pending ),
     .mem_allowin          (mem_allowin          ),
     .mem_ready_go         (mem_ready_go         ),

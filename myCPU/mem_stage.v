@@ -1,4 +1,5 @@
-// Dual-issue EX/MEM registers, shared data response handshake and load formatting.
+// Dual-issue EX/MEM (E2) stage: data response handshake, shared load formatting,
+// Dual Late-E2 ALUs, Shared Late-E2 Branch Resolution, and Late-Store-Data drive.
 module mem_stage(
     input  wire        clk,
     input  wire        reset,
@@ -7,7 +8,7 @@ module mem_stage(
     input  wire        pipeline_flush,
     input  wire        data_addr_fire,
     input  wire        wb_allowin,
-    // Slot 0 inputs from EX (full capabilities)
+    // Slot 0 inputs from EX (full capabilities + Late-E2)
     input  wire        ex_to_mem_valid0,
     input  wire        ex_exception0,
     input  wire [5:0]  ex_ecode0,
@@ -35,7 +36,22 @@ module mem_stage(
     input  wire [5:0]  id_ex_ecode0,
     input  wire        id_ex_mem_signed0,
     input  wire [3:0]  id_ex_mem_re_loc0,
-    // Slot 1 inputs from EX (non-serializing: ALU/MUL/BR/LSU)
+    input  wire        id_ex_late_alu0,
+    input  wire        id_ex_late_br0,
+    input  wire [11:0] id_ex_alu_op0,
+    input  wire [31:0] ex_e2_alu_src1_0,
+    input  wire [31:0] ex_e2_alu_src2_0,
+    input  wire [31:0] ex_e2_br_src1_0,
+    input  wire [31:0] ex_e2_br_rkd0,
+    input  wire [31:0] ex_e2_br_base0,
+    input  wire [5:0]  id_ex_br_type0,
+    input  wire        id_ex_br_uncond0,
+    input  wire [2:0]  id_ex_br_btype0,
+    input  wire [31:0] id_ex_br_offs0,
+    input  wire        id_ex_pred_taken0,
+    input  wire [31:0] id_ex_pred_target0,
+    input  wire [12:0] id_ex_pred_meta0,
+    // Slot 1 inputs from EX (non-serializing + Late-E2)
     input  wire        ex_to_mem_valid1,
     input  wire        ex_exception1,
     input  wire [5:0]  ex_ecode1,
@@ -47,6 +63,39 @@ module mem_stage(
     input  wire [31:0] id_ex_pc1,
     input  wire        id_ex_mem_signed1,
     input  wire [3:0]  id_ex_mem_re_loc1,
+    input  wire        id_ex_late_alu1,
+    input  wire        id_ex_late_br1,
+    input  wire [11:0] id_ex_alu_op1,
+    input  wire [31:0] ex_e2_alu_src1_1,
+    input  wire [31:0] ex_e2_alu_src2_1,
+    input  wire [31:0] ex_e2_br_src1_1,
+    input  wire [31:0] ex_e2_br_rkd1,
+    input  wire [31:0] ex_e2_br_base1,
+    input  wire [5:0]  id_ex_br_type1,
+    input  wire        id_ex_br_uncond1,
+    input  wire [2:0]  id_ex_br_btype1,
+    input  wire [31:0] id_ex_br_offs1,
+    input  wire        id_ex_pred_taken1,
+    input  wire [31:0] id_ex_pred_target1,
+    input  wire [12:0] id_ex_pred_meta1,
+    // Late store data inputs from EX & outputs to DCache LOOKUP
+    input  wire        ex_late_st_data,
+    input  wire [31:0] ex_st_wdata_e2,
+    output wire        data_sram_wdata_e2_en,
+    output wire [31:0] data_sram_wdata_e2,
+    // Late-E2 branch resolution & BPU update outputs
+    output wire        ex_mem_has_late_br,
+    output wire        mem_br_mispred,
+    output wire [31:0] mem_br_redirect_pc,
+    output wire        mem_bpu_upd_valid,
+    output wire [31:0] mem_bpu_upd_pc,
+    output wire        mem_bpu_upd_is_br,
+    output wire        mem_bpu_upd_is_cond,
+    output wire [2:0]  mem_bpu_upd_btype,
+    output wire        mem_bpu_upd_taken,
+    output wire [31:0] mem_bpu_upd_target,
+    output wire        mem_bpu_upd_pred_taken,
+    output wire [12:0] mem_bpu_upd_meta,
     // Handshake & forwarding outputs
     output wire        mem_redirect_pending,
     output wire        mem_allowin,
@@ -99,6 +148,42 @@ reg        ex_mem_mem_req;
 reg        mem_data_arrived;
 reg [31:0] mem_rdata_buf;
 
+// Late-E2 ALU, Branch, and Store-Data registers (pure FFs for fast 50 MHz E2 execution!)
+reg        ex_mem_late_alu0;
+reg [11:0] ex_mem_alu_op0;
+reg [31:0] ex_mem_alu_src1_0;
+reg [31:0] ex_mem_alu_src2_0;
+reg        ex_mem_late_br0;
+reg [31:0] ex_mem_br_src1_0;
+reg [31:0] ex_mem_br_rkd0;
+reg [5:0]  ex_mem_br_type0;
+reg        ex_mem_br_uncond0;
+reg [2:0]  ex_mem_br_btype0;
+reg [31:0] ex_mem_br_base0;
+reg [31:0] ex_mem_br_offs0;
+reg        ex_mem_pred_taken0;
+reg [31:0] ex_mem_pred_target0;
+reg [12:0] ex_mem_pred_meta0;
+
+reg        ex_mem_late_alu1;
+reg [11:0] ex_mem_alu_op1;
+reg [31:0] ex_mem_alu_src1_1;
+reg [31:0] ex_mem_alu_src2_1;
+reg        ex_mem_late_br1;
+reg [31:0] ex_mem_br_src1_1;
+reg [31:0] ex_mem_br_rkd1;
+reg [5:0]  ex_mem_br_type1;
+reg        ex_mem_br_uncond1;
+reg [2:0]  ex_mem_br_btype1;
+reg [31:0] ex_mem_br_base1;
+reg [31:0] ex_mem_br_offs1;
+reg        ex_mem_pred_taken1;
+reg [31:0] ex_mem_pred_target1;
+reg [12:0] ex_mem_pred_meta1;
+
+reg        ex_mem_late_st_data;
+reg [31:0] ex_mem_st_wdata;
+
 wire ex_fetch_addr_fault0 = id_ex_exception0 &&
                             ((id_ex_ecode0 == 6'h08) ||  // ADEF
                              (id_ex_ecode0 == 6'h3f) ||  // TLBR
@@ -107,19 +192,37 @@ wire ex_fetch_addr_fault0 = id_ex_exception0 &&
 
 always @(posedge clk) begin
     if (reset || pipeline_flush) begin
-        ex_mem_valid0    <= 1'b0;
-        ex_mem_valid1    <= 1'b0;
-        ex_mem_mem_req   <= 1'b0;
-        mem_data_arrived <= 1'b0;
-        mem_rdata_buf    <= 32'b0;
+        ex_mem_valid0       <= 1'b0;
+        ex_mem_valid1       <= 1'b0;
+        ex_mem_mem_req      <= 1'b0;
+        mem_data_arrived    <= 1'b0;
+        mem_rdata_buf       <= 32'b0;
+        ex_mem_late_alu0    <= 1'b0;
+        ex_mem_late_alu1    <= 1'b0;
+        ex_mem_late_br0     <= 1'b0;
+        ex_mem_late_br1     <= 1'b0;
+        ex_mem_late_st_data <= 1'b0;
+        ex_mem_st_wdata     <= 32'b0;
     end else if (mem_allowin) begin
-        ex_mem_valid0    <= ex_to_mem_valid0;
-        ex_mem_valid1    <= ex_to_mem_valid1;
-        ex_mem_mem_req   <= ex_to_mem_valid0 && data_addr_fire;
-        mem_data_arrived <= 1'b0;
+        ex_mem_valid0       <= ex_to_mem_valid0;
+        ex_mem_valid1       <= ex_to_mem_valid1;
+        ex_mem_mem_req      <= ex_to_mem_valid0 && data_addr_fire;
+        mem_data_arrived    <= 1'b0;
+        ex_mem_late_st_data <= ex_to_mem_valid0 && data_addr_fire && ex_late_st_data;
+        if (ex_to_mem_valid0 && data_addr_fire && ex_late_st_data)
+            ex_mem_st_wdata <= ex_st_wdata_e2;
+        if (!ex_to_mem_valid0) begin
+            ex_mem_late_alu0 <= 1'b0;
+            ex_mem_late_br0  <= 1'b0;
+        end
+        if (!ex_to_mem_valid1) begin
+            ex_mem_late_alu1 <= 1'b0;
+            ex_mem_late_br1  <= 1'b0;
+        end
     end else if (ex_mem_mem_req && data_sram_data_ok && !mem_data_arrived) begin
-        mem_data_arrived <= 1'b1;
-        mem_rdata_buf    <= data_sram_rdata;
+        mem_data_arrived    <= 1'b1;
+        mem_rdata_buf       <= data_sram_rdata;
+        ex_mem_late_st_data <= 1'b0;
     end
 
     if (ex_to_mem_valid0 && mem_allowin) begin
@@ -147,6 +250,21 @@ always @(posedge clk) begin
         ex_mem_pc0            <= id_ex_pc0;
         ex_mem_signed0        <= id_ex_mem_signed0;
         ex_mem_mem_re0        <= id_ex_mem_re_loc0;
+        ex_mem_late_alu0      <= id_ex_late_alu0;
+        ex_mem_alu_op0        <= id_ex_alu_op0;
+        ex_mem_alu_src1_0     <= ex_e2_alu_src1_0;
+        ex_mem_alu_src2_0     <= ex_e2_alu_src2_0;
+        ex_mem_late_br0       <= id_ex_late_br0;
+        ex_mem_br_src1_0      <= ex_e2_br_src1_0;
+        ex_mem_br_rkd0        <= ex_e2_br_rkd0;
+        ex_mem_br_type0       <= id_ex_br_type0;
+        ex_mem_br_uncond0     <= id_ex_br_uncond0;
+        ex_mem_br_btype0      <= id_ex_br_btype0;
+        ex_mem_br_base0       <= ex_e2_br_base0;
+        ex_mem_br_offs0       <= id_ex_br_offs0;
+        ex_mem_pred_taken0    <= id_ex_pred_taken0;
+        ex_mem_pred_target0   <= id_ex_pred_target0;
+        ex_mem_pred_meta0     <= id_ex_pred_meta0;
     end
 
     if (ex_to_mem_valid1 && mem_allowin) begin
@@ -160,18 +278,109 @@ always @(posedge clk) begin
         ex_mem_pc1           <= id_ex_pc1;
         ex_mem_signed1       <= id_ex_mem_signed1;
         ex_mem_mem_re1       <= id_ex_mem_re_loc1;
+        ex_mem_late_alu1     <= id_ex_late_alu1;
+        ex_mem_alu_op1       <= id_ex_alu_op1;
+        ex_mem_alu_src1_1    <= ex_e2_alu_src1_1;
+        ex_mem_alu_src2_1    <= ex_e2_alu_src2_1;
+        ex_mem_late_br1      <= id_ex_late_br1;
+        ex_mem_br_src1_1     <= ex_e2_br_src1_1;
+        ex_mem_br_rkd1       <= ex_e2_br_rkd1;
+        ex_mem_br_type1      <= id_ex_br_type1;
+        ex_mem_br_uncond1    <= id_ex_br_uncond1;
+        ex_mem_br_btype1     <= id_ex_br_btype1;
+        ex_mem_br_base1      <= ex_e2_br_base1;
+        ex_mem_br_offs1      <= id_ex_br_offs1;
+        ex_mem_pred_taken1   <= id_ex_pred_taken1;
+        ex_mem_pred_target1  <= id_ex_pred_target1;
+        ex_mem_pred_meta1    <= id_ex_pred_meta1;
     end
 end
 
-assign mem_ready_go    = !ex_mem_mem_req || mem_data_arrived || data_sram_data_ok;
-assign mem_allowin     = !ex_mem_valid0 || (mem_ready_go && wb_allowin);
+// --- Late Store Data output to DCache LOOKUP (pure FF outputs) ---
+assign data_sram_wdata_e2_en = ex_mem_valid0 && ex_mem_late_st_data;
+assign data_sram_wdata_e2    = ex_mem_st_wdata;
+
+// --- Dual E2 ALUs (pure FF inputs -> fast 50 MHz timing) ---
+wire [31:0] e2_alu_res0, e2_alu_res1;
+alu u_e2_alu0 (
+    .alu_op     (ex_mem_alu_op0   ),
+    .alu_src1   (ex_mem_alu_src1_0),
+    .alu_src2   (ex_mem_alu_src2_0),
+    .alu_result (e2_alu_res0      )
+);
+
+alu u_e2_alu1 (
+    .alu_op     (ex_mem_alu_op1   ),
+    .alu_src1   (ex_mem_alu_src1_1),
+    .alu_src2   (ex_mem_alu_src2_1),
+    .alu_result (e2_alu_res1      )
+);
+
+// --- Shared E2 Branch Resolution (pure FF inputs) ---
+wire s0_e2_br           = ex_mem_valid0 && ex_mem_late_br0;
+wire s1_e2_br           = ex_mem_valid1 && ex_mem_late_br1;
+assign ex_mem_has_late_br = s0_e2_br || s1_e2_br;
+wire mem_br_from_s1     = s1_e2_br;
+
+wire [31:0] e2_br_src1  = mem_br_from_s1 ? ex_mem_br_src1_1    : ex_mem_br_src1_0;
+wire [31:0] e2_br_rkd   = mem_br_from_s1 ? ex_mem_br_rkd1      : ex_mem_br_rkd0;
+wire [5:0]  e2_br_type  = mem_br_from_s1 ? ex_mem_br_type1     : ex_mem_br_type0;
+wire        e2_br_uncond = mem_br_from_s1 ? ex_mem_br_uncond1  : ex_mem_br_uncond0;
+wire [2:0]  e2_br_btype = mem_br_from_s1 ? ex_mem_br_btype1    : ex_mem_br_btype0;
+wire [31:0] e2_br_base  = mem_br_from_s1 ? ex_mem_br_base1     : ex_mem_br_base0;
+wire [31:0] e2_br_offs  = mem_br_from_s1 ? ex_mem_br_offs1     : ex_mem_br_offs0;
+wire [31:0] e2_br_pc    = mem_br_from_s1 ? ex_mem_pc1          : ex_mem_pc0;
+wire        e2_pred_tkn = mem_br_from_s1 ? ex_mem_pred_taken1  : ex_mem_pred_taken0;
+wire [31:0] e2_pred_tgt = mem_br_from_s1 ? ex_mem_pred_target1 : ex_mem_pred_target0;
+wire [12:0] e2_pred_meta = mem_br_from_s1 ? ex_mem_pred_meta1  : ex_mem_pred_meta0;
+
+wire e2_br_eq  = (e2_br_src1 == e2_br_rkd);
+wire e2_br_ltu = (e2_br_src1 <  e2_br_rkd);
+wire e2_br_lt  = (e2_br_src1[31] ^ e2_br_rkd[31]) ? e2_br_src1[31] : e2_br_ltu;
+wire e2_cond_taken = (e2_br_type[0] &&  e2_br_eq)  ||
+                     (e2_br_type[1] && !e2_br_eq)  ||
+                     (e2_br_type[2] &&  e2_br_lt)  ||
+                     (e2_br_type[3] && !e2_br_lt)  ||
+                     (e2_br_type[4] &&  e2_br_ltu) ||
+                     (e2_br_type[5] && !e2_br_ltu);
+wire e2_is_cond_br   = |e2_br_type;
+wire e2_is_br        = e2_is_cond_br || e2_br_uncond;
+wire e2_actual_taken = e2_br_uncond || e2_cond_taken;
+wire [31:0] e2_taken_target  = e2_br_base + e2_br_offs;
+wire [31:0] e2_fallthrough   = e2_br_pc + 32'd4;
+wire [31:0] e2_actual_target = e2_actual_taken ? e2_taken_target : e2_fallthrough;
+wire e2_mispred_raw  = (e2_actual_taken != e2_pred_tkn) ||
+                       (e2_actual_taken && (e2_actual_target != e2_pred_tgt));
+
+assign mem_ready_go = !ex_mem_mem_req || mem_data_arrived || data_sram_data_ok;
+assign mem_allowin  = !ex_mem_valid0 || (mem_ready_go && wb_allowin);
+
+wire mem_br_commit_ok = ex_mem_has_late_br && mem_ready_go && wb_allowin &&
+                        !pipeline_flush && !ex_mem_exception0 && !ex_mem_refetch0;
+
+assign mem_br_mispred         = mem_br_commit_ok && e2_mispred_raw;
+assign mem_br_redirect_pc     = e2_actual_target;
+assign mem_bpu_upd_valid      = mem_br_commit_ok && (e2_is_br || e2_pred_tkn);
+assign mem_bpu_upd_pc         = e2_br_pc;
+assign mem_bpu_upd_is_br      = e2_is_br;
+assign mem_bpu_upd_is_cond    = e2_is_cond_br;
+assign mem_bpu_upd_btype      = e2_br_btype;
+assign mem_bpu_upd_taken      = e2_actual_taken;
+assign mem_bpu_upd_target     = e2_taken_target;
+assign mem_bpu_upd_pred_taken = e2_pred_tkn;
+assign mem_bpu_upd_meta       = e2_pred_meta;
+
+// Squash Slot 1 in MEM if older Slot 0 was a late branch that mispredicted.
+wire mem_s0_br_mispred = !mem_br_from_s1 && mem_br_mispred;
+
 assign mem_to_wb_valid0 = ex_mem_valid0 && mem_ready_go && !pipeline_flush;
-assign mem_to_wb_valid1 = ex_mem_valid1 && mem_ready_go && !pipeline_flush;
+assign mem_to_wb_valid1 = ex_mem_valid1 && mem_ready_go && !pipeline_flush && !mem_s0_br_mispred;
 assign mem_redirect_pending =
     (ex_mem_valid0 && (ex_mem_ertn0 || ex_mem_exception0 || ex_mem_refetch0)) ||
-    (ex_mem_valid1 && ex_mem_exception1);
+    (ex_mem_valid1 && ex_mem_exception1) ||
+    (ex_mem_has_late_br && !ex_mem_exception0 && !ex_mem_refetch0 && e2_mispred_raw);
 
-// Shared load byte/half/word extraction (at most one slot can be a load).
+// --- Shared load byte/half/word extraction (at most one slot can be a load) ---
 wire [31:0] mem_rdata_eff = mem_data_arrived ? mem_rdata_buf : data_sram_rdata;
 wire        load_from_s1  = ex_mem_valid1 && ex_mem_res_from_mem1;
 wire [1:0]  load_addr_low = load_from_s1 ? ex_mem_op_result1[1:0] : ex_mem_op_result0[1:0];
@@ -192,7 +401,9 @@ wire [31:0] load_formatted =
     (load_re == 4'b0011) ? load_half_result :
                            mem_rdata_eff;
 
-assign final_result0 = ex_mem_res_from_mem0 ? load_formatted : ex_mem_op_result0;
-assign final_result1 = ex_mem_res_from_mem1 ? load_formatted : ex_mem_op_result1;
+assign final_result0 = ex_mem_late_alu0    ? e2_alu_res0    :
+                       ex_mem_res_from_mem0 ? load_formatted : ex_mem_op_result0;
+assign final_result1 = ex_mem_late_alu1    ? e2_alu_res1    :
+                       ex_mem_res_from_mem1 ? load_formatted : ex_mem_op_result1;
 
 endmodule

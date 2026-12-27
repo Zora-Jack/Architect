@@ -74,6 +74,8 @@ wire [1:0]  data_sram_size;
 wire [3:0]  data_sram_wstrb;
 wire [31:0] data_sram_addr;
 wire [31:0] data_sram_wdata;
+wire        data_sram_wdata_e2_en;
+wire [31:0] data_sram_wdata_e2;
 wire        data_sram_addr_ok;
 wire        data_sram_data_ok;
 wire [31:0] data_sram_rdata;
@@ -102,6 +104,8 @@ mycpu_core u_mycpu_core (
     .data_sram_wstrb(data_sram_wstrb),
     .data_sram_addr(data_sram_addr),
     .data_sram_wdata(data_sram_wdata),
+    .data_sram_wdata_e2_en(data_sram_wdata_e2_en),
+    .data_sram_wdata_e2(data_sram_wdata_e2),
     .data_sram_addr_ok(data_sram_addr_ok),
     .data_sram_data_ok(data_sram_data_ok),
     .data_sram_rdata(data_sram_rdata),
@@ -125,6 +129,7 @@ cache #(.DUAL_FETCH(1)) u_icache (
     .index(inst_sram_addr[11:4]), .tag(inst_sram_addr[31:12]),
     .offset(inst_sram_addr[3:0]),
     .wstrb(inst_sram_wstrb), .wdata(inst_sram_wdata),
+    .wdata_e2_en(1'b0), .wdata_e2(32'b0),
     .addr_ok(inst_sram_addr_ok), .data_ok(inst_sram_data_ok), .rdata(inst_sram_rdata),
     .rdata2_valid(inst_sram_rdata2_valid), .rdata2(inst_sram_rdata2),
     .rd_req(i_req), .rd_type(i_type), .rd_addr(i_addr), .rd_rdy(i_rdy),
@@ -139,6 +144,7 @@ cache #(.DUAL_FETCH(0)) u_dcache (
     .index(data_sram_addr[11:4]), .tag(data_sram_addr[31:12]),
     .offset(data_sram_addr[3:0]),
     .wstrb(data_sram_wstrb), .wdata(data_sram_wdata),
+    .wdata_e2_en(data_sram_wdata_e2_en), .wdata_e2(data_sram_wdata_e2),
     .addr_ok(data_sram_addr_ok), .data_ok(data_sram_data_ok), .rdata(data_sram_rdata),
     .rdata2_valid(), .rdata2(),
     .rd_req(d_req), .rd_type(d_type), .rd_addr(d_addr), .rd_rdy(d_rdy),

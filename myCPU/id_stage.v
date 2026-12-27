@@ -11,6 +11,7 @@ module inst_decoder(
     output wire        src1_is_pc,
     output wire        src2_is_imm,
     output wire [31:0] imm,
+    output wire        can_late_alu,
     output wire [2:0]  mul_op,
     output wire        is_mul,
     output wire [3:0]  div_op,
@@ -19,6 +20,7 @@ module inst_decoder(
     output wire [3:0]  mem_we_loc,
     output wire        mem_signed,
     output wire [3:0]  mem_re_loc,
+    output wire        is_st,
     output wire        is_mem,
     output wire [5:0]  br_type,
     output wire        br_uncond,
@@ -136,16 +138,19 @@ module inst_decoder(
     assign csr_num = inst_rdcntid ? 14'h0040 : inst[23:10];
     assign csr_we  = inst_csrwr || inst_csrxchg;
 
-    wire inst_cond_br = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
-    wire inst_st      = inst_st_b | inst_st_h | inst_st_w;
-    wire inst_ld      = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
-    wire inst_alu_rr  = inst_add_w | inst_sub_w | inst_slt | inst_sltu |
-                        inst_nor   | inst_and   | inst_or  | inst_xor  |
-                        inst_sll_w | inst_srl_w | inst_sra_w;
-    wire inst_alu_ri  = inst_addi_w | inst_slti   | inst_sltui |
-                        inst_andi   | inst_ori    | inst_xori  |
-                        inst_slli_w | inst_srli_w | inst_srai_w;
+    wire inst_cond_br   = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+    wire inst_st        = inst_st_b | inst_st_h | inst_st_w;
+    wire inst_ld        = inst_ld_b | inst_ld_bu | inst_ld_h | inst_ld_hu | inst_ld_w;
+    wire inst_alu_rr    = inst_add_w | inst_sub_w | inst_slt | inst_sltu |
+                          inst_nor   | inst_and   | inst_or  | inst_xor  |
+                          inst_sll_w | inst_srl_w | inst_sra_w;
+    wire inst_alu_ri    = inst_addi_w | inst_slti   | inst_sltui |
+                          inst_andi   | inst_ori    | inst_xori  |
+                          inst_slli_w | inst_srli_w | inst_srai_w;
     wire inst_upper_imm = inst_lu12i_w | inst_pcaddu12i;
+
+    assign can_late_alu = inst_alu_rr | inst_alu_ri | inst_upper_imm;
+    assign is_st        = inst_st;
 
     assign is_mul     = inst_mul_w | inst_mulh_w | inst_mulh_wu;
     assign mul_op[0]  = inst_mul_w;
@@ -252,8 +257,10 @@ module inst_decoder(
     assign is_br       = inst_cond_br | br_uncond;
 endmodule
 
-// 7-source youngest-wins operand forwarding & load/CSR hazard check:
+// 7-source youngest-wins operand forwarding & late-E2 tag generator:
 // Priority: EX1 > EX0 > MEM1 > MEM0 > WB1 > WB0 > RF.
+// op_late_tag: 2'b00=ready, 2'b01=from EX0 Load/Late-ALU (MEM0 next cycle),
+//              2'b10=from EX1 Load/Late-ALU (MEM1 next cycle).
 module id_fwd_sel(
     input  wire        rused,
     input  wire [4:0]  raddr,
@@ -262,12 +269,12 @@ module id_fwd_sel(
     input  wire        ex1_valid,
     input  wire        ex1_gr_we,
     input  wire [4:0]  ex1_dest,
-    input  wire        ex1_res_from_mem,
+    input  wire        ex1_not_ready,
     input  wire [31:0] ex1_fwd_data,
     input  wire        ex0_valid,
     input  wire        ex0_gr_we,
     input  wire [4:0]  ex0_dest,
-    input  wire        ex0_res_from_mem,
+    input  wire        ex0_not_ready,
     input  wire        ex0_is_csr,
     input  wire [31:0] ex0_fwd_data,
     input  wire        mem1_valid,
@@ -289,7 +296,8 @@ module id_fwd_sel(
     input  wire        wb0_gr_we,
     input  wire [4:0]  wb0_dest,
     input  wire [31:0] wb0_fwd_data,
-    output wire        op_wait,
+    output wire        op_wait_hard,
+    output wire [1:0]  op_late_tag,
     output wire [31:0] op_val
 );
     wire active = rused && (raddr != 5'd0);
@@ -308,11 +316,14 @@ module id_fwd_sel(
     wire sel_wb0  = !m_ex1 && !m_ex0 && !m_mem1 && !m_mem0 && !m_wb1 && m_wb0;
     wire sel_rf   = !(m_ex1 || m_ex0 || m_mem1 || m_mem0 || m_wb1 || m_wb0);
 
-    assign op_wait =
-        (sel_ex1  && ex1_res_from_mem) ||
-        (sel_ex0  && (ex0_res_from_mem || ex0_is_csr)) ||
+    assign op_wait_hard =
+        (sel_ex0  && ex0_is_csr) ||
         (sel_mem1 && mem1_res_from_mem && !mem_ready_go) ||
         (sel_mem0 && ((mem0_res_from_mem && !mem_ready_go) || mem0_is_csr));
+
+    assign op_late_tag =
+        (sel_ex1 && ex1_not_ready) ? 2'b10 :
+        (sel_ex0 && ex0_not_ready) ? 2'b01 : 2'b00;
 
     assign op_val =
         ({32{sel_ex1}}  & ex1_fwd_data)  |
@@ -324,15 +335,19 @@ module id_fwd_sel(
         ({32{sel_rf}}   & rf_rdata);
 endmodule
 
-// 2-wide In-Order Issue/Decode Stage operating directly on the top 2 IB entries.
+// 2-wide In-Order Issue/Decode Stage with Unified Late-E2 (ALU/BR/StData)
+// and Intra-Pair Slot-0 -> Slot-1 E1->E2 Chaining.
 module id_stage(
     input  wire        clk,
     input  wire        reset,
     input  wire        pipeline_flush,
     input  wire        has_int,
     input  wire        ex_allowin,
-    input  wire        ex_br_mispred,
+    input  wire        br_mispred_any,
+    input  wire        mem_br_mispred,
     input  wire        mem_ready_go,
+    input  wire        id_ex_has_late_br,
+    input  wire        ex_mem_has_late_br,
     // Dual write ports from WB into 4R2W regfile
     input  wire        rf_we0,
     input  wire [4:0]  rf_waddr0,
@@ -345,6 +360,7 @@ module id_stage(
     input  wire        id_ex_gr_we0,
     input  wire [4:0]  id_ex_dest0,
     input  wire        id_ex_res_from_mem0,
+    input  wire        id_ex_late_alu0,
     input  wire        id_ex_is_csr0,
     input  wire        id_ex_csr_we0,
     input  wire [13:0] id_ex_csr_num0,
@@ -353,6 +369,7 @@ module id_stage(
     input  wire        id_ex_gr_we1,
     input  wire [4:0]  id_ex_dest1,
     input  wire        id_ex_res_from_mem1,
+    input  wire        id_ex_late_alu1,
     input  wire [31:0] ex_forward_result1,
     // Forwarding inputs from MEM (Slot 0 & Slot 1)
     input  wire        ex_mem_valid0,
@@ -396,18 +413,26 @@ module id_stage(
     input  wire [3:0]  ib_fault1,
     // Pop count to IF Instruction Buffer (0, 1, or 2)
     output wire [1:0]  id_pop_cnt,
-    // Slot 0 outputs to EX (full capabilities)
+    // Slot 0 outputs to EX (full capabilities + Late-E2 metadata)
     output wire        id_to_ex_valid0,
     output wire [31:0] pc_reg0,
     output wire [5:0]  id_br_type0,
     output wire        id_br_uncond0,
     output wire [2:0]  id_br_btype0,
+    output wire        id_br_is_jirl0,
     output wire [31:0] id_br_base0,
     output wire [31:0] id_br_offs0,
     output wire        id_pred_taken0,
     output wire [31:0] id_pred_target0,
     output wire [12:0] id_pred_meta0,
     output wire [11:0] alu_op0,
+    output wire        id_src1_is_pc0,
+    output wire        id_src2_is_imm0,
+    output wire        id_late_alu0,
+    output wire        id_late_br0,
+    output wire        id_late_st_data0,
+    output wire [1:0]  id_rj_tag0,
+    output wire [1:0]  id_rkd_tag0,
     output wire [2:0]  mul_op0,
     output wire [3:0]  div_op0,
     output wire        res_from_mem0,
@@ -444,18 +469,26 @@ module id_stage(
     output wire        inst_tlbsrch0,
     output wire        inst_tlbfill0,
     output wire        inst_tlbrd0,
-    // Slot 1 outputs to EX (non-serializing: ALU/MUL/LSU/BR)
+    // Slot 1 outputs to EX (non-serializing + Late-E2 metadata)
     output wire        id_to_ex_valid1,
     output wire [31:0] pc_reg1,
     output wire [5:0]  id_br_type1,
     output wire        id_br_uncond1,
     output wire [2:0]  id_br_btype1,
+    output wire        id_br_is_jirl1,
     output wire [31:0] id_br_base1,
     output wire [31:0] id_br_offs1,
     output wire        id_pred_taken1,
     output wire [31:0] id_pred_target1,
     output wire [12:0] id_pred_meta1,
     output wire [11:0] alu_op1,
+    output wire        id_src1_is_pc1,
+    output wire        id_src2_is_imm1,
+    output wire        id_late_alu1,
+    output wire        id_late_br1,
+    output wire        id_late_st_data1,
+    output wire [1:0]  id_rj_tag1,
+    output wire [1:0]  id_rkd_tag1,
     output wire [2:0]  mul_op1,
     output wire        res_from_mem1,
     output wire        gr_we1,
@@ -482,10 +515,10 @@ endfunction
 // --- Slot 0 & Slot 1 combinational decoders ---
 wire [4:0]  s0_raddr1, s0_raddr2, s1_raddr1, s1_raddr2;
 wire        s0_r1_used, s0_r2_used, s1_r1_used, s1_r2_used;
-wire        s0_src1_is_pc, s0_src2_is_imm, s1_src1_is_pc, s1_src2_is_imm;
 wire [31:0] s0_imm, s1_imm;
+wire        s0_can_late_alu, s1_can_late_alu;
+wire        s0_is_st, s1_is_st;
 wire        s0_is_mem, s1_is_mem;
-wire        s0_br_is_jirl, s1_br_is_jirl;
 wire        s0_is_br, s1_is_br;
 wire        s0_break, s0_csrwr, s0_csrxchg, s0_valid_decode, s0_changes_mmu, s0_serializing;
 wire        s1_syscall, s1_break, s1_valid_decode, s1_serializing;
@@ -499,9 +532,10 @@ inst_decoder u_dec_s0 (
     .dest             (dest0          ),
     .gr_we            (gr_we0         ),
     .alu_op           (alu_op0        ),
-    .src1_is_pc       (s0_src1_is_pc  ),
-    .src2_is_imm      (s0_src2_is_imm ),
+    .src1_is_pc       (id_src1_is_pc0 ),
+    .src2_is_imm      (id_src2_is_imm0),
     .imm              (s0_imm         ),
+    .can_late_alu     (s0_can_late_alu),
     .mul_op           (mul_op0        ),
     .is_mul           (is_mul0        ),
     .div_op           (div_op0        ),
@@ -510,11 +544,12 @@ inst_decoder u_dec_s0 (
     .mem_we_loc       (mem_we_loc0    ),
     .mem_signed       (mem_signed0    ),
     .mem_re_loc       (mem_re_loc0    ),
+    .is_st            (s0_is_st       ),
     .is_mem           (s0_is_mem      ),
     .br_type          (id_br_type0    ),
     .br_uncond        (id_br_uncond0  ),
     .br_btype         (id_br_btype0   ),
-    .br_is_jirl       (s0_br_is_jirl  ),
+    .br_is_jirl       (id_br_is_jirl0 ),
     .br_offs_sel      (id_br_offs0    ),
     .is_br            (s0_is_br       ),
     .inst_syscall     (inst_syscall0  ),
@@ -548,9 +583,10 @@ inst_decoder u_dec_s1 (
     .dest             (dest1          ),
     .gr_we            (gr_we1         ),
     .alu_op           (alu_op1        ),
-    .src1_is_pc       (s1_src1_is_pc  ),
-    .src2_is_imm      (s1_src2_is_imm ),
+    .src1_is_pc       (id_src1_is_pc1 ),
+    .src2_is_imm      (id_src2_is_imm1),
     .imm              (s1_imm         ),
+    .can_late_alu     (s1_can_late_alu),
     .mul_op           (mul_op1        ),
     .is_mul           (is_mul1        ),
     .div_op           (               ),
@@ -559,11 +595,12 @@ inst_decoder u_dec_s1 (
     .mem_we_loc       (mem_we_loc1    ),
     .mem_signed       (mem_signed1    ),
     .mem_re_loc       (mem_re_loc1    ),
+    .is_st            (s1_is_st       ),
     .is_mem           (s1_is_mem      ),
     .br_type          (id_br_type1    ),
     .br_uncond        (id_br_uncond1  ),
     .br_btype         (id_br_btype1   ),
-    .br_is_jirl       (s1_br_is_jirl  ),
+    .br_is_jirl       (id_br_is_jirl1 ),
     .br_offs_sel      (id_br_offs1    ),
     .is_br            (s1_is_br       ),
     .inst_syscall     (s1_syscall     ),
@@ -600,68 +637,71 @@ regfile u_regfile (
     .we1    (rf_we1   ), .waddr1 (rf_waddr1), .wdata1 (rf_wdata1)
 );
 
-// --- 7-source youngest-wins forwarding for all 4 operands ---
-wire        s0_rj_wait, s0_rkd_wait, s1_rj_wait, s1_rkd_wait;
+// --- 7-source youngest-wins forwarding + Late-E2 dependency tags ---
+wire        ex0_not_ready = id_ex_res_from_mem0 || id_ex_late_alu0;
+wire        ex1_not_ready = id_ex_res_from_mem1 || id_ex_late_alu1;
+wire        s0_rj_hard, s0_rkd_hard, s1_rj_hard, s1_rkd_hard;
+wire [1:0]  s0_rj_tag, s0_rkd_tag, s1_rj_tag_base, s1_rkd_tag_base;
 wire [31:0] rj_value0, rj_value1;
 
 id_fwd_sel u_fwd_s0_rj (
     .rused(s0_r1_used), .raddr(s0_raddr1), .rf_rdata(rf_rdata1), .mem_ready_go(mem_ready_go),
     .ex1_valid(id_ex_valid1), .ex1_gr_we(id_ex_gr_we1), .ex1_dest(id_ex_dest1),
-    .ex1_res_from_mem(id_ex_res_from_mem1), .ex1_fwd_data(ex_forward_result1),
+    .ex1_not_ready(ex1_not_ready), .ex1_fwd_data(ex_forward_result1),
     .ex0_valid(id_ex_valid0), .ex0_gr_we(id_ex_gr_we0), .ex0_dest(id_ex_dest0),
-    .ex0_res_from_mem(id_ex_res_from_mem0), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
+    .ex0_not_ready(ex0_not_ready), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
     .mem1_valid(ex_mem_valid1), .mem1_gr_we(ex_mem_gr_we1), .mem1_dest(ex_mem_dest1),
     .mem1_res_from_mem(ex_mem_res_from_mem1), .mem1_fwd_data(final_result1),
     .mem0_valid(ex_mem_valid0), .mem0_gr_we(ex_mem_gr_we0), .mem0_dest(ex_mem_dest0),
     .mem0_res_from_mem(ex_mem_res_from_mem0), .mem0_is_csr(ex_mem_is_csr0), .mem0_fwd_data(final_result0),
     .wb1_valid(mem_wb_valid1), .wb1_gr_we(mem_wb_gr_we1), .wb1_dest(mem_wb_dest1), .wb1_fwd_data(wb_result1),
     .wb0_valid(mem_wb_valid0), .wb0_gr_we(mem_wb_gr_we0), .wb0_dest(mem_wb_dest0), .wb0_fwd_data(wb_result0),
-    .op_wait(s0_rj_wait), .op_val(rj_value0)
+    .op_wait_hard(s0_rj_hard), .op_late_tag(s0_rj_tag), .op_val(rj_value0)
 );
 
 id_fwd_sel u_fwd_s0_rkd (
     .rused(s0_r2_used), .raddr(s0_raddr2), .rf_rdata(rf_rdata2), .mem_ready_go(mem_ready_go),
     .ex1_valid(id_ex_valid1), .ex1_gr_we(id_ex_gr_we1), .ex1_dest(id_ex_dest1),
-    .ex1_res_from_mem(id_ex_res_from_mem1), .ex1_fwd_data(ex_forward_result1),
+    .ex1_not_ready(ex1_not_ready), .ex1_fwd_data(ex_forward_result1),
     .ex0_valid(id_ex_valid0), .ex0_gr_we(id_ex_gr_we0), .ex0_dest(id_ex_dest0),
-    .ex0_res_from_mem(id_ex_res_from_mem0), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
+    .ex0_not_ready(ex0_not_ready), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
     .mem1_valid(ex_mem_valid1), .mem1_gr_we(ex_mem_gr_we1), .mem1_dest(ex_mem_dest1),
     .mem1_res_from_mem(ex_mem_res_from_mem1), .mem1_fwd_data(final_result1),
     .mem0_valid(ex_mem_valid0), .mem0_gr_we(ex_mem_gr_we0), .mem0_dest(ex_mem_dest0),
     .mem0_res_from_mem(ex_mem_res_from_mem0), .mem0_is_csr(ex_mem_is_csr0), .mem0_fwd_data(final_result0),
     .wb1_valid(mem_wb_valid1), .wb1_gr_we(mem_wb_gr_we1), .wb1_dest(mem_wb_dest1), .wb1_fwd_data(wb_result1),
     .wb0_valid(mem_wb_valid0), .wb0_gr_we(mem_wb_gr_we0), .wb0_dest(mem_wb_dest0), .wb0_fwd_data(wb_result0),
-    .op_wait(s0_rkd_wait), .op_val(rkd_value0)
+    .op_wait_hard(s0_rkd_hard), .op_late_tag(s0_rkd_tag), .op_val(rkd_value0)
 );
 
 id_fwd_sel u_fwd_s1_rj (
     .rused(s1_r1_used), .raddr(s1_raddr1), .rf_rdata(rf_rdata3), .mem_ready_go(mem_ready_go),
     .ex1_valid(id_ex_valid1), .ex1_gr_we(id_ex_gr_we1), .ex1_dest(id_ex_dest1),
-    .ex1_res_from_mem(id_ex_res_from_mem1), .ex1_fwd_data(ex_forward_result1),
+    .ex1_not_ready(ex1_not_ready), .ex1_fwd_data(ex_forward_result1),
     .ex0_valid(id_ex_valid0), .ex0_gr_we(id_ex_gr_we0), .ex0_dest(id_ex_dest0),
-    .ex0_res_from_mem(id_ex_res_from_mem0), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
+    .ex0_not_ready(ex0_not_ready), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
     .mem1_valid(ex_mem_valid1), .mem1_gr_we(ex_mem_gr_we1), .mem1_dest(ex_mem_dest1),
     .mem1_res_from_mem(ex_mem_res_from_mem1), .mem1_fwd_data(final_result1),
     .mem0_valid(ex_mem_valid0), .mem0_gr_we(ex_mem_gr_we0), .mem0_dest(ex_mem_dest0),
     .mem0_res_from_mem(ex_mem_res_from_mem0), .mem0_is_csr(ex_mem_is_csr0), .mem0_fwd_data(final_result0),
     .wb1_valid(mem_wb_valid1), .wb1_gr_we(mem_wb_gr_we1), .wb1_dest(mem_wb_dest1), .wb1_fwd_data(wb_result1),
     .wb0_valid(mem_wb_valid0), .wb0_gr_we(mem_wb_gr_we0), .wb0_dest(mem_wb_dest0), .wb0_fwd_data(wb_result0),
-    .op_wait(s1_rj_wait), .op_val(rj_value1)
+    .op_wait_hard(s1_rj_hard), .op_late_tag(s1_rj_tag_base), .op_val(rj_value1)
 );
 
 id_fwd_sel u_fwd_s1_rkd (
     .rused(s1_r2_used), .raddr(s1_raddr2), .rf_rdata(rf_rdata4), .mem_ready_go(mem_ready_go),
     .ex1_valid(id_ex_valid1), .ex1_gr_we(id_ex_gr_we1), .ex1_dest(id_ex_dest1),
-    .ex1_res_from_mem(id_ex_res_from_mem1), .ex1_fwd_data(ex_forward_result1),
+    .ex1_not_ready(ex1_not_ready), .ex1_fwd_data(ex_forward_result1),
     .ex0_valid(id_ex_valid0), .ex0_gr_we(id_ex_gr_we0), .ex0_dest(id_ex_dest0),
-    .ex0_res_from_mem(id_ex_res_from_mem0), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
+    .ex0_not_ready(ex0_not_ready), .ex0_is_csr(id_ex_is_csr0), .ex0_fwd_data(ex_forward_result0),
     .mem1_valid(ex_mem_valid1), .mem1_gr_we(ex_mem_gr_we1), .mem1_dest(ex_mem_dest1),
     .mem1_res_from_mem(ex_mem_res_from_mem1), .mem1_fwd_data(final_result1),
     .mem0_valid(ex_mem_valid0), .mem0_gr_we(ex_mem_gr_we0), .mem0_dest(ex_mem_dest0),
     .mem0_res_from_mem(ex_mem_res_from_mem0), .mem0_is_csr(ex_mem_is_csr0), .mem0_fwd_data(final_result0),
     .wb1_valid(mem_wb_valid1), .wb1_gr_we(mem_wb_gr_we1), .wb1_dest(mem_wb_dest1), .wb1_fwd_data(wb_result1),
     .wb0_valid(mem_wb_valid0), .wb0_gr_we(mem_wb_gr_we0), .wb0_dest(mem_wb_dest0), .wb0_fwd_data(wb_result0),
-    .op_wait(s1_rkd_wait), .op_val(rkd_value1)
+    .op_wait_hard(s1_rkd_hard), .op_late_tag(s1_rkd_tag_base), .op_val(rkd_value1)
 );
 
 // --- Exceptions, MMU refetch, and IRQ-CSR serialization ---
@@ -691,28 +731,58 @@ wire irq_csr_wait =
     (ex_mem_valid0 && ex_mem_csr_we0 && irq_control_csr(ex_mem_csr_num0)) ||
     (mem_wb_valid0 && mem_wb_csr_we0 && irq_control_csr(mem_wb_csr_num0));
 
-wire s0_ready_go = id_refetch0 || (!s0_rj_wait && !s0_rkd_wait && !irq_csr_wait);
-
-// --- Dual-Issue eligibility rules for Slot 1 ---
+// --- Slot 0 Late-E2 Classification ---
 wire s0_is_br_or_pred = s0_is_br || ib_pred0_taken;
+wire s0_need_late     = (s0_rj_tag != 2'b00) || (s0_rkd_tag != 2'b00);
+wire force_late_br    = id_ex_has_late_br || ex_mem_has_late_br;
+
+assign id_late_alu0     = s0_can_late_alu && s0_need_late && !id_exception0 && !id_refetch0;
+wire   s0_late_br_dep   = s0_is_br && s0_need_late && !id_exception0 && !id_refetch0;
+assign id_late_br0      = s0_late_br_dep || (s0_is_br_or_pred && force_late_br && !id_exception0 && !id_refetch0);
+assign id_late_st_data0 = s0_is_st && (s0_rj_tag == 2'b00) && (s0_rkd_tag != 2'b00) && !id_exception0 && !id_refetch0;
+
+wire s0_late_ok  = !s0_need_late || id_late_alu0 || s0_late_br_dep || id_late_st_data0;
+wire s0_ready_go = id_refetch0 || (!s0_rj_hard && !s0_rkd_hard && !irq_csr_wait && s0_late_ok);
+
+assign id_rj_tag0  = s0_rj_tag;
+assign id_rkd_tag0 = s0_rkd_tag;
+
+// --- Slot 1 Late-E2 + Intra-Pair Slot-0 -> Slot-1 Chaining ---
 wire s1_is_br_or_pred = s1_is_br || ib_pred1_taken;
-wire s0_to_s1_raw = gr_we0 && (dest0 != 5'd0) &&
-                    ((s1_r1_used && (s1_raddr1 == dest0)) ||
-                     (s1_r2_used && (s1_raddr2 == dest0)));
+wire s0_e1_ready_prod = gr_we0 && (dest0 != 5'd0) && !res_from_mem0 && !id_late_alu0 &&
+                        !s0_serializing && !id_exception0 && !id_refetch0;
+wire s1_rj_from_s0    = s1_r1_used && gr_we0 && (dest0 != 5'd0) && (s1_raddr1 == dest0);
+wire s1_rkd_from_s0   = s1_r2_used && gr_we0 && (dest0 != 5'd0) && (s1_raddr2 == dest0);
+
+wire [1:0] s1_rj_eff_tag   = s1_rj_from_s0  ? 2'b11 : s1_rj_tag_base;
+wire [1:0] s1_rkd_eff_tag  = s1_rkd_from_s0 ? 2'b11 : s1_rkd_tag_base;
+wire       s1_rj_hard_eff  = s1_rj_from_s0  ? !s0_e1_ready_prod : s1_rj_hard;
+wire       s1_rkd_hard_eff = s1_rkd_from_s0 ? !s0_e1_ready_prod : s1_rkd_hard;
+
+wire s1_need_late       = (s1_rj_eff_tag != 2'b00) || (s1_rkd_eff_tag != 2'b00);
+assign id_late_alu1     = s1_can_late_alu && s1_need_late;
+wire   s1_late_br_dep   = s1_is_br && s1_need_late;
+assign id_late_br1      = s1_late_br_dep || (s1_is_br_or_pred && force_late_br);
+assign id_late_st_data1 = s1_is_st && (s1_rj_eff_tag == 2'b00) && (s1_rkd_eff_tag != 2'b00);
+
+wire s1_late_ok = !s1_rj_hard_eff && !s1_rkd_hard_eff &&
+                  (!s1_need_late || id_late_alu1 || s1_late_br_dep || id_late_st_data1);
+
+assign id_rj_tag1  = s1_rj_eff_tag;
+assign id_rkd_tag1 = s1_rkd_eff_tag;
 
 wire s1_can_issue =
     ib_valid1 &&
     !refetch_pending &&
     !id_exception0 && !s0_serializing &&
     !s1_id_exception && !s1_serializing &&
-    !s1_rj_wait && !s1_rkd_wait &&
-    !s0_to_s1_raw &&
+    s1_late_ok &&
     !(s0_is_mem && s1_is_mem) &&
     !(is_mul0 && is_mul1) &&
     !(s0_is_br_or_pred && s1_is_br_or_pred) &&
     !(s0_is_br_or_pred && s1_is_mem);
 
-assign id_to_ex_valid0 = ib_valid0 && s0_ready_go && !pipeline_flush && !ex_br_mispred;
+assign id_to_ex_valid0 = ib_valid0 && s0_ready_go && !pipeline_flush && !br_mispred_any;
 assign id_to_ex_valid1 = id_to_ex_valid0 && s1_can_issue;
 
 wire s0_fire = id_to_ex_valid0 && ex_allowin;
@@ -720,7 +790,7 @@ wire s1_fire = id_to_ex_valid1 && ex_allowin;
 assign id_pop_cnt = s1_fire ? 2'd2 : s0_fire ? 2'd1 : 2'd0;
 
 always @(posedge clk) begin
-    if (reset || pipeline_flush)
+    if (reset || pipeline_flush || mem_br_mispred)
         refetch_pending <= 1'b0;
     else if (s0_fire && !id_refetch0 && !id_exception0 && s0_changes_mmu)
         refetch_pending <= 1'b1;
@@ -731,11 +801,11 @@ assign pc_reg0         = ib_pc0;
 assign id_pred_taken0  = ib_pred0_taken;
 assign id_pred_target0 = ib_pred0_target;
 assign id_pred_meta0   = ib_pred0_meta;
-assign id_br_base0     = s0_br_is_jirl ? rj_value0 : ib_pc0;
+assign id_br_base0     = id_br_is_jirl0 ? rj_value0 : ib_pc0;
 assign id_csr_wmask0   = {32{s0_csrwr}} | ({32{s0_csrxchg}} & rj_value0);
 assign id_csr_wvalue0  = rkd_value0;
-assign alu_src1_0      = s0_src1_is_pc  ? ib_pc0 : rj_value0;
-assign alu_src2_0      = s0_src2_is_imm ? s0_imm : rkd_value0;
+assign alu_src1_0      = id_src1_is_pc0  ? ib_pc0 : rj_value0;
+assign alu_src2_0      = id_src2_is_imm0 ? s0_imm : rkd_value0;
 assign mul_src1_0      = mul_op0[1] ? {rj_value0[31], rj_value0} : {1'b0, rj_value0};
 assign mul_src2_0      = mul_op0[1] ? {rkd_value0[31], rkd_value0} : {1'b0, rkd_value0};
 assign div_src1_0      = (div_op0[0] | div_op0[1]) ? {rj_value0[31], rj_value0} : {1'b0, rj_value0};
@@ -745,9 +815,9 @@ assign pc_reg1         = ib_pc1;
 assign id_pred_taken1  = ib_pred1_taken;
 assign id_pred_target1 = ib_pred1_target;
 assign id_pred_meta1   = ib_pred1_meta;
-assign id_br_base1     = s1_br_is_jirl ? rj_value1 : ib_pc1;
-assign alu_src1_1      = s1_src1_is_pc  ? ib_pc1 : rj_value1;
-assign alu_src2_1      = s1_src2_is_imm ? s1_imm : rkd_value1;
+assign id_br_base1     = id_br_is_jirl1 ? rj_value1 : ib_pc1;
+assign alu_src1_1      = id_src1_is_pc1  ? ib_pc1 : rj_value1;
+assign alu_src2_1      = id_src2_is_imm1 ? s1_imm : rkd_value1;
 assign mul_src1_1      = mul_op1[1] ? {rj_value1[31], rj_value1} : {1'b0, rj_value1};
 assign mul_src2_1      = mul_op1[1] ? {rkd_value1[31], rkd_value1} : {1'b0, rkd_value1};
 
